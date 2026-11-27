@@ -6,10 +6,12 @@ CrateSnip is a Windows companion app for foobar2000 that turns parts of tracks i
 
 1. Right-click a track in foobar2000 and choose **Cut samples…**.
 2. Zoom with the mouse wheel or the zoom buttons. Pan with the scrollbar or **Shift** + wheel. **Playhead** returns to the point captured from foobar2000.
-3. Drag across the waveform to add a cut. Grab either edge of an existing cut on the waveform and drag it to move its start or end. Hold **Shift** while starting a drag on an edge to create a new cut there.
+3. Drag across the waveform to add a cut. Grab either edge of an existing cut on the waveform and drag it to move its start or end. When cuts overlap, use the **Regions** list to select the cut you want. Hold **Shift** while starting a drag on an edge to create a new cut there.
 4. Click **Preview** to hear the selected cut once. Turn on **Loop preview** to repeat it while you adjust its edges. Use **Pause foobar2000** if the track is still playing in the player.
 5. Edit the selected cut’s **WAV filename** or keep its numbered suggestion. The `.wav` suffix is fixed. Chunk numbers follow creation order.
-6. Choose an **Export folder** and click **Export All**. CrateSnip remembers the folder for future tracks.
+6. Choose an **Export folder** and click **Export All**. Keep the editor open until it reports how many WAV files it exported. CrateSnip remembers the folder for future tracks.
+
+If you choose **Cancel export and close** during an export, completed WAVs stay in the folder. Exporting the same batch there again creates suffixed copies of those files.
 
 ## First release
 
@@ -25,14 +27,22 @@ Preview uses the default stereo output. Each track window keeps its own regions 
 
 ## Building
 
-Needs Visual Studio 2022 or later (C++ desktop workload) and CMake 3.22+. JUCE is a submodule:
+Needs Visual Studio 2022 or later (C++ desktop workload) and CMake 3.22+. From the repository root in PowerShell, initialize the JUCE submodule and build the app.
 
-```
+```powershell
 git submodule update --init
-build.cmd
+.\build.cmd
 ```
 
-`build.cmd` configures `build\` on first use and builds Debug and Release. The app is `build\CrateSnip_artefacts\Release\CrateSnip.exe`. If the foobar2000 component is installed, `build.cmd` also copies the new Release app over the component's copy, so foobar2000 runs it from the next **Cut samples…** without reinstalling. Close any CrateSnip windows first; the copy fails while one is open. Changes to the launcher itself (`launcher\`) still need the component rebuilt and reinstalled. To build the tests as well, configure with `cmake -S . -B build -DCRATE_SNIP_BUILD_TESTS=ON` and run `build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe`.
+`build.cmd` configures `build\` on first use and builds Debug and Release. The app is `build\CrateSnip_artefacts\Release\CrateSnip.exe`. If the foobar2000 component is installed, `build.cmd` also copies the new Release app over the component's copy, so foobar2000 runs it from the next **Cut samples…** without reinstalling. Close any CrateSnip windows first; the copy fails while one is open. Changes to the launcher itself (`launcher\`) still need the component rebuilt and reinstalled.
+
+To build and run the tests from the repository root in PowerShell, run these commands in order.
+
+```powershell
+cmake -S . -B build -DCRATE_SNIP_BUILD_TESTS=ON
+cmake --build build --config Release --target CrateSnipTests
+.\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe
+```
 
 ## Building the foobar2000 launcher
 
