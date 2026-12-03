@@ -11,7 +11,7 @@ CrateSnip is a Windows companion app for foobar2000 that turns parts of tracks i
 5. Edit the selected cut’s **WAV filename** or keep its numbered suggestion. The `.wav` suffix is fixed. Chunk numbers follow creation order.
 6. Choose an **Export folder** and click **Export All**. Keep the editor open until it reports how many WAV files it exported. CrateSnip remembers the folder for future tracks.
 
-If some cuts fail, fix the reported problem and click **Retry failed cuts**. It uses the failed cuts’ original bounds, filenames, and export folder. If you choose **Cancel export and close**, any completed WAVs stay in the folder. A new **Export All** to the same folder can create numbered copies.
+If some cuts fail because of a temporary problem, such as a disconnected drive, fix the problem and click **Retry failed cuts**. It uses the failed cuts’ original bounds, filenames, and export folder. To use a different name or folder, make the change and click **Export All**. Exporting to the same folder again can create numbered copies. If you choose **Cancel export and close**, any completed WAVs stay in the folder.
 
 ## First release
 

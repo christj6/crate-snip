@@ -422,7 +422,7 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
 
         target = requested.getNonexistentSibling();
     }
-    return { {}, "Could not save the finished WAV. Try another filename or folder." };
+    return { {}, "Could not save the finished WAV." };
 }
 
 std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion expectedVersion,

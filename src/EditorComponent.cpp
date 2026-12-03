@@ -437,7 +437,7 @@ void EditorComponent::updateControls()
     retryFailed.setVisible (retryBatch.has_value());
     retryFailed.setEnabled (retryBatch.has_value() && ! choosing && ! exporting);
     if (retryBatch)
-        retryFailed.setTooltip ("Retry the failed WAVs in " + retryBatch->folder.getFullPathName());
+        retryFailed.setTooltip ("Retry with the original filenames in " + retryBatch->folder.getFullPathName());
     const auto hasFoobar = foobar != nullptr && foobar->getExecutable() != juce::File();
     pauseFoobar.setEnabled (hasFoobar);
     resumeFoobar.setEnabled (hasFoobar);
@@ -667,7 +667,11 @@ void EditorComponent::exportFinished (const ExportBatch& batch, const std::vecto
     if (! errors.isEmpty())
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
                                                "Some regions could not be exported",
-                                               summary + "\n\n" + errors.joinIntoString ("\n"));
+                                               summary + "\n\n" + errors.joinIntoString ("\n")
+                                               + "\n\nRetry failed cuts uses the original filenames and folder. "
+                                                 "Use it after fixing a temporary problem, such as reconnecting the drive."
+                                                 "\n\nTo use a different filename or folder, make the change and click Export All. "
+                                                 "Exporting to the same folder again can create numbered copies.");
 }
 
 void EditorComponent::setStatus (const juce::String& message)
