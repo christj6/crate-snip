@@ -321,6 +321,16 @@ juce::String regionFilename (const Region& region)
     return stem + wavExtension;
 }
 
+std::vector<Region> failedExportCuts (const std::vector<Region>& cuts, const std::vector<ExportResult>& results)
+{
+    std::vector<Region> failed;
+    const auto attempted = juce::jmin (cuts.size(), results.size());
+    for (size_t i = 0; i < attempted; ++i)
+        if (results[i].error.isNotEmpty())
+            failed.push_back (cuts[i]);
+    return failed;
+}
+
 ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, FrameRange region,
                            const juce::File& destination, const std::atomic_bool* cancelled)
 {

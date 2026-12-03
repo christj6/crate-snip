@@ -68,7 +68,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest)
 {
     juce::Component* const components[] { &waveform, &trackTitle, &trackInfo, &selectionInfo, &folderInfo,
                                           &status, &zoomIn, &zoomOut, &fit, &playhead, &preview,
-                                          &loopPreview, &exportWav, &folderButton, &pauseFoobar, &resumeFoobar,
+                                          &loopPreview, &exportWav, &folderButton, &retryFailed, &pauseFoobar, &resumeFoobar,
                                           &regionsTitle, &regionList, &filenameLabel, &filename, &filenameSuffix,
                                           &remove };
     for (auto* component : components)
@@ -124,6 +124,11 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest)
             startPreview();
     };
     exportWav.onClick = [this] { exportAll(); };
+    retryFailed.onClick = [this]
+    {
+        if (retryBatch)
+            beginExport (*retryBatch);
+    };
     folderButton.onClick = [this] { chooseFolder (false); };
     waveform.onRegionCreated = [this] (FrameRange range) { addRegion (range); };
     waveform.onRegionSelected = [this] (int index) { selectRegion (index); };
@@ -429,6 +434,10 @@ void EditorComponent::updateControls()
     remove.setEnabled (hasSelection);
     folderButton.setEnabled (! loading && ! choosing && ! exporting);
     exportWav.setEnabled (! regions.empty() && ! choosing && ! exporting);
+    retryFailed.setVisible (retryBatch.has_value());
+    retryFailed.setEnabled (retryBatch.has_value() && ! choosing && ! exporting);
+    if (retryBatch)
+        retryFailed.setTooltip ("Retry the failed WAVs in " + retryBatch->folder.getFullPathName());
     const auto hasFoobar = foobar != nullptr && foobar->getExecutable() != juce::File();
     pauseFoobar.setEnabled (hasFoobar);
     resumeFoobar.setEnabled (hasFoobar);
@@ -567,7 +576,7 @@ void EditorComponent::exportAll()
 
     refreshFolder();
     if (exportFolder.isDirectory())
-        beginExport();
+        beginExport ({ regions, exportFolder });
     else
         chooseFolder (true);
 }
@@ -599,34 +608,35 @@ void EditorComponent::chooseFolder (bool exportAfterChoosing)
                                   safe->refreshFolder();
                                   safe->setStatus ({});
                                   if (exportAfterChoosing)
-                                      safe->beginExport();
+                                      safe->beginExport ({ safe->regions, safe->exportFolder });
                               }
                               safe->updateControls();
                           });
 }
 
-void EditorComponent::beginExport()
+void EditorComponent::beginExport (ExportBatch batch)
 {
-    if (regions.empty() || ! sourceVersion)
+    if (batch.cuts.empty() || ! sourceVersion || choosing || exporting)
         return;
 
+    retryBatch.reset();
     exporting = true;
     updateControls();
-    setStatus ("Exporting " + juce::String (getNumRows()) + (getNumRows() == 1 ? " region..." : " regions..."));
+    const auto count = batch.cuts.size();
+    setStatus ("Exporting " + juce::String (count) + (count == 1 ? " region..." : " regions..."));
     fileJobs.addJob ([safe = juce::Component::SafePointer<EditorComponent> (this), source = request.file,
-                          version = *sourceVersion, cuts = regions, folder = exportFolder,
-                      cancelled = &cancelFileJobs]() mutable
+                      version = *sourceVersion, batch = std::move (batch), cancelled = &cancelFileJobs]() mutable
     {
-        auto results = exportRegions (source, version, cuts, folder, cancelled);
-        juce::MessageManager::callAsync ([safe, cuts = std::move (cuts), results = std::move (results)]
+        auto results = exportRegions (source, version, batch.cuts, batch.folder, cancelled);
+        juce::MessageManager::callAsync ([safe, batch = std::move (batch), results = std::move (results)]
         {
             if (safe != nullptr)
-                safe->exportFinished (cuts, results);
+                safe->exportFinished (batch, results);
         });
     });
 }
 
-void EditorComponent::exportFinished (const std::vector<Region>& cuts, const std::vector<ExportResult>& results)
+void EditorComponent::exportFinished (const ExportBatch& batch, const std::vector<ExportResult>& results)
 {
     exporting = false;
     if (closeAfterExport)
@@ -635,6 +645,11 @@ void EditorComponent::exportFinished (const std::vector<Region>& cuts, const std
         close();
         return;
     }
+
+    const auto& cuts = batch.cuts;
+    auto failed = failedExportCuts (cuts, results);
+    if (! failed.empty())
+        retryBatch = ExportBatch { std::move (failed), batch.folder };
 
     int saved = 0;
     juce::StringArray errors;
@@ -698,6 +713,8 @@ void EditorComponent::resized()
     exportWav.setBounds (actions.removeFromLeft (116));
     actions.removeFromLeft (8);
     folderButton.setBounds (actions.removeFromLeft (116));
+    actions.removeFromLeft (8);
+    retryFailed.setBounds (actions.removeFromLeft (156));
     area.removeFromBottom (10);
 
     auto side = area.removeFromRight (260);

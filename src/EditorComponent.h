@@ -46,8 +46,14 @@ private:
     void chooseFolder (bool exportAfterChoosing);
     void refreshFolder();
     void showExportFolder (bool available);
-    void beginExport();
-    void exportFinished (const std::vector<Region>&, const std::vector<ExportResult>&);
+    struct ExportBatch
+    {
+        std::vector<Region> cuts;
+        juce::File folder;
+    };
+
+    void beginExport (ExportBatch);
+    void exportFinished (const ExportBatch&, const std::vector<ExportResult>&);
     void setStatus (const juce::String&);
 
     LaunchRequest request;
@@ -75,6 +81,7 @@ private:
     bool exporting = false;
     bool useSessionFolder = false;
     juce::File exportFolder;
+    std::optional<ExportBatch> retryBatch;
     std::unique_ptr<juce::AlertWindow> closePrompt;
     std::function<void()> closeAfterExport;
 
@@ -86,6 +93,7 @@ private:
     juce::TextButton remove { "Remove region" };
     juce::TextButton zoomIn { "Zoom in" }, zoomOut { "Zoom out" }, fit { "Fit track" }, playhead { "Playhead" };
     juce::TextButton preview { "Preview" }, exportWav { "Export All" }, folderButton { "Export folder..." };
+    juce::TextButton retryFailed { "Retry failed cuts" };
     juce::ToggleButton loopPreview { "Loop preview" };
     juce::TextButton pauseFoobar { "Pause foobar2000" }, resumeFoobar { "Resume foobar2000" };
 

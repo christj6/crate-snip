@@ -266,6 +266,49 @@ int runRegionAudioTests()
         if (item.file.getParentDirectory() == folder)
             item.file.deleteFile();
 
+    {
+        const std::vector<cratesnip::Region> retryCuts {
+            { { 0, 3 }, "First.wav", "First" },
+            { { 2, 7 }, "Retry.wav", "Retry" },
+            { { 7, 12 }, "Last.wav", "Last" }
+        };
+        const auto exportCut = [&] (size_t index)
+        {
+            const auto& cut = retryCuts[index];
+            return cratesnip::exportRegion (openWav (source.getFile()), cut.frames,
+                                             folder.getChildFile (cratesnip::regionFilename (cut)));
+        };
+
+        const auto first = exportCut (0);
+        juce::TemporaryFile parkedFolder (".batch");
+        const auto parked = folder.moveFileTo (parkedFolder.getFile());
+        const auto failed = exportCut (1);
+        const auto restored = parked && parkedFolder.getFile().moveFileTo (folder);
+        const auto last = exportCut (2);
+        const std::vector<cratesnip::ExportResult> results { first, failed, last };
+        check (parked && restored && first.error.isEmpty() && failed.error.isNotEmpty() && last.error.isEmpty()
+               && folder.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 2,
+               "a temporarily unavailable export folder leaves two completed cuts and one failure");
+
+        const auto pending = cratesnip::failedExportCuts (retryCuts, results);
+        check (pending.size() == 1 && pending[0].frames == retryCuts[1].frames && pending[0].name == retryCuts[1].name,
+               "retry keeps only the original failed cut and name");
+
+        const auto retried = cratesnip::exportRegions (source.getFile(), *version, pending, folder);
+        check (retried.size() == 1 && retried[0].error.isEmpty() && retried[0].file == folder.getChildFile ("Retry.wav")
+               && folder.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 3
+               && first.file.existsAsFile() && last.file.existsAsFile(),
+               "retry creates exactly one WAV and preserves both completed exports");
+        check (cratesnip::failedExportCuts (pending, retried).empty(), "a successful retry clears the failed cuts");
+
+        for (const auto& result : results)
+            if (result.file.getParentDirectory() == folder)
+                result.file.deleteFile();
+        for (const auto& result : retried)
+            if (result.file.getParentDirectory() == folder)
+                result.file.deleteFile();
+    }
+
     juce::TemporaryFile renamedSource (".wav");
     const auto replaced = source.getFile().moveFileTo (renamedSource.getFile())
                        && renamedSource.getFile().copyFileTo (source.getFile());

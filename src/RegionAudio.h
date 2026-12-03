@@ -96,6 +96,8 @@ struct ExportResult
     juce::String error;
 };
 
+std::vector<Region> failedExportCuts (const std::vector<Region>&, const std::vector<ExportResult>&);
+
 ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader>, FrameRange,
                            const juce::File& destination, const std::atomic_bool* cancelled = nullptr);
 
