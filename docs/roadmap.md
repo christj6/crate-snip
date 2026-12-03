@@ -2,7 +2,6 @@
 
 ## Current limitations
 
-- **Different file-open failures look the same in the editor.** For example, CrateSnip has no reader for WavPack (`.wv`), while the AAC reader recognizes `.m4a` but cannot decode Apple Lossless. Show which case occurred and include the reader name when available. Both cases have fixtures in the [audio format sweep](audio-formats.md#tested-inputs).
 - **Closing the editor discards the cuts.** The close prompt protects against an accidental click, but there is no way to resume editing a track tomorrow. Let users save and reopen cut names and exact start and end frames. Check that the source audio still matches before restoring the cuts.
 
 ## Enhancement ideas

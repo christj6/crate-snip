@@ -51,6 +51,7 @@ void WaveformView::setTrack (std::unique_ptr<juce::AudioFormatReader> reader,
     totalFrames = frames;
     sampleRate = rate;
     openError.clear();
+    setDescription ({});
     if (playheadSeconds && std::isfinite (*playheadSeconds) && *playheadSeconds >= 0
         && *playheadSeconds <= static_cast<double> (frames) / rate)
         playheadFrame = static_cast<juce::int64> (std::llround (*playheadSeconds * rate));
@@ -68,6 +69,7 @@ void WaveformView::setTrack (std::unique_ptr<juce::AudioFormatReader> reader,
 void WaveformView::setOpenError (juce::String error)
 {
     openError = std::move (error);
+    setDescription (openError);
     setLoading (false);
 }
 
@@ -181,8 +183,8 @@ void WaveformView::paint (juce::Graphics& g)
     if (! hasTrack() || thumbnail.getTotalLength() <= 0)
     {
         g.setColour (juce::Colour (0xffa6b2c1));
-        g.drawText (openError.isNotEmpty() ? openError : juce::String ("Reading waveform..."),
-                    area, juce::Justification::centred);
+        g.drawFittedText (openError.isNotEmpty() ? openError : juce::String ("Reading waveform..."),
+                          area.reduced (16, 8), juce::Justification::centred, 4);
         if (! hasTrack())
             return;
     }

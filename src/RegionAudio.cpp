@@ -250,6 +250,33 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
     return trimToRealAudio (std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (file)), gapless);
 }
 
+AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats, const juce::File& file,
+                                        const juce::AudioFormatReader* unusableReader)
+{
+    if (unusableReader != nullptr)
+        return { unusableReader->getFormatName(),
+                 "Could not open a usable audio stream.\nReader used " + unusableReader->getFormatName() + "." };
+
+    juce::StringArray candidates;
+    if (isAacInput (file))
+        candidates.add (aacDecoderName);
+    else
+        for (auto* format : formats)
+            if (format->canHandleFile (file))
+                candidates.addIfNotAlreadyThere (format->getFormatName());
+
+    const auto extension = file.getFileExtension().toLowerCase();
+    if (candidates.isEmpty())
+    {
+        if (extension.isEmpty())
+            return { {}, "CrateSnip needs a file extension to choose an audio decoder." };
+        return { {}, "CrateSnip has no decoder for " + extension + " files." };
+    }
+
+    const auto names = candidates.joinIntoString (", ");
+    return { names, "Could not decode this " + extension + " file.\nTried " + names + "." };
+}
+
 VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const juce::File& file,
                                      const std::optional<SourceVersion>& expectedVersion,
                                      FrameRange region, bool looping)

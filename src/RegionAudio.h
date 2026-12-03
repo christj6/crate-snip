@@ -81,6 +81,15 @@ inline constexpr auto sourceUnavailable = "The source changed or is unavailable.
 std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager&, const juce::File&,
                                                          const std::atomic_bool* cancelled = nullptr);
 
+struct AudioOpenError
+{
+    juce::String decoders;
+    juce::String message;
+};
+
+AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager&, const juce::File&,
+                                        const juce::AudioFormatReader* unusableReader = nullptr);
+
 struct VerifiedPreview
 {
     std::unique_ptr<juce::AudioFormatReaderSource> source;

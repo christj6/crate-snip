@@ -258,7 +258,7 @@ void EditorComponent::StartupData::openTrack (const juce::File& file, const std:
     if (opened == nullptr || opened->lengthInSamples <= 0 || opened->sampleRate <= 0
         || ! std::isfinite (opened->sampleRate))
     {
-        error = "Could not decode this audio file.";
+        error = describeAudioOpenFailure (trackFormats, file, opened.get()).message;
         return;
     }
 

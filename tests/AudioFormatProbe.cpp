@@ -1,4 +1,4 @@
-#include "AacAudio.h"
+#include "RegionAudio.h"
 
 #include <cmath>
 #include <iostream>
@@ -24,21 +24,18 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
         return finish ("Missing fixture");
 
     auto reader = cratesnip::openAudioReader (formats, file);
-    if (reader == nullptr)
+    if (reader == nullptr || ! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0
+        || reader->numChannels == 0 || reader->lengthInSamples <= 0)
     {
-        if (cratesnip::isAacInput (file))
-            return finish ("Could not open", "AAC (Windows Media Foundation)");
-
-        const auto* matched = formats.findFormatForFileExtension (file.getFileExtension());
-        return matched == nullptr ? finish ("No decoder") : finish ("Could not open", matched->getFormatName());
+        const auto error = cratesnip::describeAudioOpenFailure (formats, file, reader.get());
+        row->setProperty ("decoder", error.decoders);
+        return finish (error.decoders.isEmpty() ? "No decoder" : "Could not open", error.message);
     }
 
     row->setProperty ("decoder", reader->getFormatName());
     const auto rate = reader->sampleRate;
     const auto channels = static_cast<int> (reader->numChannels);
     const auto length = reader->lengthInSamples;
-    if (! std::isfinite (rate) || rate <= 0 || channels <= 0 || length <= 0)
-        return finish ("Could not open", "The decoder did not report a usable audio stream.");
 
     const auto start = length / 4;
     const auto count = static_cast<int> (juce::jmin (juce::int64 { 4096 }, length - start));

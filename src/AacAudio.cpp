@@ -238,7 +238,7 @@ class AacReader final : public juce::AudioFormatReader
 {
 public:
     explicit AacReader (std::shared_ptr<const DecodedAudio> pcm)
-        : AudioFormatReader (nullptr, "AAC (Windows Media Foundation)"), audio (std::move (pcm))
+        : AudioFormatReader (nullptr, aacDecoderName), audio (std::move (pcm))
     {
         sampleRate = audio->format.rate;
         numChannels = audio->format.channels;

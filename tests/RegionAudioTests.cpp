@@ -133,6 +133,36 @@ int runRegionAudioTests()
                    "updated loop repeats only within the new bounds");
     }
 
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+
+        const auto unknown = cratesnip::describeAudioOpenFailure (formats, source.getFile().withFileExtension (".WV"));
+        check (unknown.decoders.isEmpty() && unknown.message.contains ("no decoder for .wv"),
+               "an unsupported extension has a no-decoder explanation");
+
+        const auto aac = cratesnip::describeAudioOpenFailure (formats, source.getFile().withFileExtension (".m4a"));
+        check (aac.decoders.contains ("Windows Media Foundation") && aac.message.contains (aac.decoders),
+               "a rejected M4A names the Windows AAC reader");
+
+        const auto noExtension = cratesnip::describeAudioOpenFailure (formats, source.getFile().withFileExtension (""));
+        check (noExtension.decoders.isEmpty() && noExtension.message.contains ("file extension"),
+               "a file without an extension has its own explanation");
+
+        if (auto unusable = openWav (source.getFile()))
+        {
+            unusable->lengthInSamples = 0;
+            const auto error = cratesnip::describeAudioOpenFailure (formats, source.getFile(), unusable.get());
+            check (error.decoders == unusable->getFormatName() && error.message.contains ("usable audio stream")
+                   && error.message.contains (error.decoders),
+                   "a decoder that opened the file can be named when it has no usable audio stream");
+        }
+        else
+        {
+            check (false, "open the diagnostic fixture");
+        }
+    }
+
     juce::TemporaryFile occupied (".wav");
     check (occupied.getFile().replaceWithText ("existing file"), "write collision fixture");
     const auto exported = cratesnip::exportRegion (openWav (source.getFile()), region, occupied.getFile());

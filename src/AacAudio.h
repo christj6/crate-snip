@@ -5,6 +5,8 @@
 namespace cratesnip
 {
 
+inline constexpr auto aacDecoderName = "AAC (Windows Media Foundation)";
+
 bool isAacInput (const juce::File&);
 
 /** Where decoded AAC audio is kept while a window is open. */
