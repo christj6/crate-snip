@@ -34,6 +34,9 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
 
     row->setProperty ("decoder", reader->getFormatName());
     const auto rate = reader->sampleRate;
+    if (! cratesnip::isSupportedChannelCount (reader->numChannels))
+        return finish ("Could not open", cratesnip::unsupportedChannelCount);
+
     const auto channels = static_cast<int> (reader->numChannels);
     const auto length = reader->lengthInSamples;
 
@@ -41,8 +44,8 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
     const auto count = static_cast<int> (juce::jmin (juce::int64 { 4096 }, length - start));
     const cratesnip::FrameRange cut { start, start + count };
     const auto previewChannels = juce::jmin (2, channels);
-    juce::AudioBuffer<float> decoded (previewChannels, count);
-    if (! reader->read (&decoded, 0, count, start, true, true))
+    juce::AudioBuffer<float> decoded (channels, count);
+    if (! reader->read (decoded.getArrayOfWritePointers(), channels, start, count))
         return finish ("Decode failed");
 
     const auto version = cratesnip::SourceFileAccess (file).version();
@@ -64,21 +67,25 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
         || wav->numChannels != static_cast<unsigned> (channels) || wav->bitsPerSample != 24)
         return finish ("Export failed", "The WAV did not preserve the region length, sample rate, or channel count.");
 
-    juce::AudioBuffer<float> exported (previewChannels, count);
-    if (! wav->read (&exported, 0, count, 0, true, true))
+    if (channels > 2 && wav->getChannelLayout() != reader->getChannelLayout())
+        return finish ("Export failed", "The WAV did not preserve the speaker layout.");
+
+    juce::AudioBuffer<float> exported (channels, count);
+    if (! wav->read (exported.getArrayOfWritePointers(), channels, 0, count))
         return finish ("Export failed", "Could not read back the WAV.");
 
     constexpr float tolerance = 0.000002f;
-    for (int channel = 0; channel < previewChannels; ++channel)
+    for (int channel = 0; channel < channels; ++channel)
     {
         for (int frame = 0; frame < count; ++frame)
         {
             const auto sample = decoded.getSample (channel, frame);
-            if (! (std::abs (audition.getSample (channel, frame) - sample) <= tolerance))
+            if (channel < previewChannels && ! (std::abs (audition.getSample (channel, frame) - sample) <= tolerance))
                 return finish ("Preview failed", "The preview disagreed with the decoded frames.");
 
             if (! (std::abs (exported.getSample (channel, frame) - juce::jlimit (-1.0f, 1.0f, sample)) <= tolerance))
-                return finish ("Export failed", "The exported frames disagreed with the preview.");
+                return finish ("Export failed", "Exported channel " + juce::String (channel + 1)
+                               + " differed from the source at frame " + juce::String (start + frame) + ".");
         }
     }
 

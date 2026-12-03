@@ -13,15 +13,27 @@ if (-not (Test-Path -LiteralPath $tester -PathType Leaf)) {
     throw 'Build CrateSnipTests with CRATE_SNIP_BUILD_TESTS=ON first. See docs/audio-formats.md.'
 }
 
-function New-AudioFixture ([string] $File, [string] $Format, [string[]] $EncoderOptions) {
-    [pscustomobject]@{ File = $File; Format = $Format; EncoderOptions = $EncoderOptions }
+$stereoSignal = 'aevalsrc=0.15*sin(2*PI*220*t)|0.10*sin(2*PI*330*t):s=48000:d=1'
+# FL, FR, FC, LFE, BL and BR each get a different tone in the 5.1 fixture.
+$surroundTones = (220, 330, 440, 55, 550, 660 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }) -join '|'
+$surroundSignal = "aevalsrc=${surroundTones}:c=5.1:s=48000:d=1"
+
+function New-AudioFixture ([string] $File, [string] $Format, [string[]] $EncoderOptions,
+                           [string] $Signal = $stereoSignal, [string] $ChannelLayout = '') {
+    [pscustomobject]@{
+        File = $File
+        Format = $Format
+        EncoderOptions = $EncoderOptions
+        Signal = $Signal
+        ChannelLayout = $ChannelLayout
+    }
 }
 
 $cases = @(
     New-AudioFixture 'pcm16.wav' 'WAV PCM 16-bit' @('-c:a', 'pcm_s16le')
     New-AudioFixture 'pcm24.wav' 'WAV PCM 24-bit' @('-c:a', 'pcm_s24le')
     New-AudioFixture 'float32.wav' 'WAV float 32-bit' @('-c:a', 'pcm_f32le')
-    New-AudioFixture 'surround.wav' 'WAV PCM 24-bit 5.1' @('-c:a', 'pcm_s24le', '-ac', '6')
+    New-AudioFixture 'surround.wav' 'WAV PCM 24-bit 5.1' @('-c:a', 'pcm_s24le') -Signal $surroundSignal -ChannelLayout '5.1'
     New-AudioFixture 'rf64.wav' 'RF64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-rf64', 'always')
     New-AudioFixture 'wave64.w64' 'Wave64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-f', 'w64')
     New-AudioFixture 'ima.wav' 'WAV IMA ADPCM' @('-c:a', 'adpcm_ima_wav')
@@ -57,7 +69,6 @@ $cases = @(
     New-AudioFixture 'dts.dts' 'DTS' @('-c:a', 'dca', '-strict', '-2', '-f', 'dts')
 )
 
-$signal = 'aevalsrc=0.15*sin(2*PI*220*t)|0.10*sin(2*PI*330*t):s=48000:d=1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-formats-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 $rows = [ordered]@{}
@@ -77,7 +88,7 @@ try {
         $rows.Add($case.File, $row)
 
         $encoderOptions = $case.EncoderOptions
-        $diagnostic = & $ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i $signal @encoderOptions $path 2>&1
+        $diagnostic = & $ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i $case.Signal @encoderOptions $path 2>&1
         if ($LASTEXITCODE -ne 0) {
             $row.Details = ($diagnostic | Select-Object -First 1 | Out-String).Trim()
             continue
@@ -89,6 +100,13 @@ try {
             continue
         }
         $row.Codec = [string]$codec
+        if ($case.ChannelLayout) {
+            $layout = & $ffprobe -v error -select_streams a:0 -show_entries stream=channel_layout -of default=noprint_wrappers=1:nokey=1 $path
+            if ($LASTEXITCODE -ne 0 -or $layout -ne $case.ChannelLayout) {
+                $row.Details = "FFprobe could not verify the $($case.ChannelLayout) speaker layout."
+                continue
+            }
+        }
         $encoded.Add($path)
     }
 

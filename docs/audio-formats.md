@@ -6,7 +6,7 @@ CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the 
 
 ## Tested inputs
 
-**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks that the WAV has the expected length, sample rate, and channel count. It compares audio samples for up to the first two channels. The test runs without opening the editor or using an audio device.
+**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks the WAV’s length, sample rate, channel count, and multichannel speaker layout. It compares every exported channel to the source and checks up to two channels in the preview. The 5.1 WAV fixture has a distinct tone on each of its six channels. The test runs without opening the editor or using an audio device.
 
 **No decoder** means CrateSnip has no reader for that extension. **Could not open** means a reader handles the extension but could not return a usable audio stream for the test file. The editor and the sweep use the same explanation and name the readers tried when available.
 
