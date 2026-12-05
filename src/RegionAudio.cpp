@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <cstring>
+#include <cwchar>
 #include <string>
 
 namespace cratesnip
@@ -15,6 +16,15 @@ namespace cratesnip
 
 namespace
 {
+
+constexpr auto exportPathTooLong = "The export path is too long. Shorten the filename or choose a folder with a shorter path.";
+constexpr auto exportFolderTooLong = "The export folder path is too long. Choose a folder with a shorter path.";
+
+bool exceedsWindowsPathLimit (const juce::String& path)
+{
+    // CrateSnip uses ordinary Win32 paths, which count UTF-16 units and the terminating null.
+    return std::wcslen (path.toWideCharPointer()) >= MAX_PATH && ! path.startsWith (R"(\\?\)");
+}
 
 class TemporaryExport
 {
@@ -24,13 +34,19 @@ public:
         for (int attempt = 0; attempt < 16; ++attempt)
         {
             const auto path = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp").getFullPathName();
+            if (exceedsWindowsPathLimit (path))
+            {
+                openError = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+
             handle = CreateFileW (path.toWideCharPointer(), GENERIC_WRITE | DELETE, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (isOpen())
                 break;
 
-            const auto error = GetLastError();
-            if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+            openError = GetLastError();
+            if (openError != ERROR_ALREADY_EXISTS && openError != ERROR_FILE_EXISTS)
                 break;
         }
     }
@@ -52,6 +68,7 @@ public:
     TemporaryExport& operator= (const TemporaryExport&) = delete;
 
     bool isOpen() const { return handle != INVALID_HANDLE_VALUE; }
+    DWORD getOpenError() const { return openError; }
 
     class Stream final : public juce::OutputStream
     {
@@ -120,6 +137,7 @@ public:
 
 private:
     HANDLE handle = INVALID_HANDLE_VALUE;
+    DWORD openError = ERROR_SUCCESS;
     bool failed = false;
     bool published = false;
 };
@@ -323,6 +341,20 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     return { {}, "Could not read the selected region." };
 }
 
+juce::String stripFilenameControls (const juce::String& name)
+{
+    static const auto controls = []
+    {
+        juce::String characters;
+        for (juce::juce_wchar character = 1; character < 0x20; ++character)
+            characters += character;
+        for (juce::juce_wchar character = 0x7f; character <= 0x9f; ++character)
+            characters += character;
+        return characters;
+    }();
+    return name.removeCharacters (controls);
+}
+
 juce::String withoutWavExtension (const juce::String& name)
 {
     const auto trimmed = name.trimEnd();
@@ -331,7 +363,7 @@ juce::String withoutWavExtension (const juce::String& name)
 
 juce::String regionFilename (const Region& region)
 {
-    const auto name = withoutWavExtension (region.name.trim());
+    const auto name = withoutWavExtension (stripFilenameControls (region.name).trim());
     auto stem = juce::File::createLegalFileName (name).trim().trimCharactersAtEnd (" .");
     if (stem.isEmpty())
         return region.suggestedFilename;
@@ -373,7 +405,11 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     auto target = requested.getNonexistentSibling();
     TemporaryExport temporary (target.getParentDirectory());
     if (! temporary.isOpen())
-        return { {}, "Could not write to the selected folder." };
+        return { {}, temporary.getOpenError() == ERROR_FILENAME_EXCED_RANGE
+                        ? exportFolderTooLong : "Could not write to the selected folder." };
+
+    if (exceedsWindowsPathLimit (target.getFullPathName()))
+        return { {}, exportPathTooLong };
 
     std::unique_ptr<juce::OutputStream> output = std::make_unique<TemporaryExport::Stream> (temporary);
     auto options = juce::AudioFormatWriterOptions()
@@ -416,11 +452,15 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
         const auto error = temporary.publish (target);
         if (error == ERROR_SUCCESS)
             return { target, {} };
+        if (error == ERROR_FILENAME_EXCED_RANGE)
+            return { {}, exportPathTooLong };
 
         if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
             break;
 
         target = requested.getNonexistentSibling();
+        if (exceedsWindowsPathLimit (target.getFullPathName()))
+            return { {}, exportPathTooLong };
     }
     return { {}, "Could not save the finished WAV." };
 }

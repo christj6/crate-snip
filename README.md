@@ -8,7 +8,7 @@ CrateSnip is a Windows companion app for foobar2000 that turns parts of tracks i
 2. Zoom with the mouse wheel or the zoom buttons. Pan with the scrollbar or **Shift** + wheel. **Playhead** returns to the point captured from foobar2000.
 3. Drag across the waveform to add a cut. Grab either edge of an existing cut on the waveform and drag it to move its start or end. When cuts overlap, use the **Regions** list to select the cut you want. Hold **Shift** while starting a drag on an edge to create a new cut there.
 4. Click **Preview** to hear the selected cut once. Turn on **Loop preview** to repeat it while you adjust its edges. Use **Pause foobar2000** if the track is still playing in the player.
-5. Edit the selected cut’s **WAV filename** or keep its numbered suggestion. The `.wav` suffix is fixed. Chunk numbers follow creation order.
+5. Edit the selected cut’s **WAV filename** or keep its numbered suggestion. The `.wav` suffix is fixed. Pasting a name strips control characters such as tabs and line breaks. Chunk numbers follow creation order.
 6. Choose an **Export folder** and click **Export All**. Keep the editor open until it reports how many WAV files it exported. CrateSnip remembers the folder for future tracks.
 
 If some cuts fail because of a temporary problem, such as a disconnected drive, fix the problem and click **Retry failed cuts**. It uses the failed cuts’ original bounds, filenames, and export folder. To use a different name or folder, make the change and click **Export All**. Exporting to the same folder again can create numbered copies. If you choose **Cancel export and close**, any completed WAVs stay in the folder.

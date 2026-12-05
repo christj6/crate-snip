@@ -37,9 +37,10 @@ class WavFilenameFilter final : public juce::TextEditor::InputFilter
 public:
     juce::String filterNewText (juce::TextEditor& editor, const juce::String& text) override
     {
-        // A pasted filename can include its extension. Preserve text inserted within a name.
+        const auto cleaned = stripFilenameControls (text);
+        // Only remove a pasted extension at the end of the name.
         return editor.getHighlightedRegion().getEnd() == editor.getTotalNumChars()
-                 ? withoutWavExtension (text) : text;
+                 ? withoutWavExtension (cleaned) : cleaned;
     }
 };
 

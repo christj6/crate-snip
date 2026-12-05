@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <functional>
 #include <iostream>
 
@@ -213,6 +214,40 @@ int runRegionAudioTests()
         return failures;
     }
 
+    {
+        const auto folderLength = static_cast<int> (std::wcslen (folder.getFullPathName().toWideCharPointer()));
+        const auto stemLength = 259 - folderLength - 1 - 4;
+        const auto stem = juce::String::repeatedString ("x", stemLength);
+        const auto target = folder.getChildFile (stem + ".wav");
+        const auto initial = cratesnip::exportRegion (openWav (source.getFile()), region, target);
+        check (initial.error.isEmpty() && initial.file == target && target.existsAsFile(),
+               "an export path of 259 UTF-16 units still works");
+        const auto duplicate = cratesnip::exportRegion (openWav (source.getFile()), region, target);
+        check (duplicate.error.startsWith ("The export path is too long.")
+               && target.existsAsFile() && folder.getNumberOfChildFiles (juce::File::findFiles) == 1,
+               "a collision suffix that exceeds the path limit reports the length error");
+        target.deleteFile();
+
+        const auto wideStem = stem.dropLastCharacters (1) + juce::String::charToString (0x1f3b5);
+        const auto wideTarget = folder.getChildFile (wideStem + ".wav");
+        const auto wideResult = cratesnip::exportRegion (openWav (source.getFile()), region, wideTarget);
+        check (wideResult.error.startsWith ("The export path is too long.")
+               && folder.getNumberOfChildFiles (juce::File::findFiles) == 0,
+               "export path length counts both UTF-16 units of supplementary characters");
+        if (wideResult.file == wideTarget)
+            wideResult.file.deleteFile();
+
+        const auto deepFolder = folder.getChildFile (juce::String::repeatedString ("d", 230 - folderLength - 1));
+        check (deepFolder.createDirectory().wasOk(), "create a deep export folder");
+        const auto deepResult = cratesnip::exportRegion (openWav (source.getFile()), region,
+                                                         deepFolder.getChildFile ("short.wav"));
+        check (deepResult.error.startsWith ("The export folder path is too long."),
+               "a folder too deep for the temporary WAV reports a shorter-folder remedy");
+        if (deepResult.file.existsAsFile())
+            deepResult.file.deleteFile();
+        deepFolder.deleteFile();
+    }
+
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },
         { { 0, 20 }, "Artist - Title - 02.wav", "Invalid range" },
@@ -362,6 +397,17 @@ int runRegionAudioTests()
     check (cratesnip::regionFilename (named) == "slice.wav", "the editable name exports with a WAV extension");
     const cratesnip::Region fallback { { 1, 2 }, "Artist - Title - 02.wav", " .wav " };
     check (cratesnip::regionFilename (fallback) == fallback.suggestedFilename, "empty edited name uses its suggestion");
+    const auto japanese = juce::String::fromUTF8 ("\xe9\x9f\xb3\xe6\xa5\xbd");
+    const auto controls = juce::String::fromUTF8 ("\t\r\n\x01\x7f\xc2\x85");
+    const auto paste = japanese + controls + "cut.wa\tv";
+    check (cratesnip::stripFilenameControls (paste) == japanese + "cut.wav",
+           "strip pasted control characters without changing Japanese text");
+    const cratesnip::Region pasted { { 1, 2 }, "Artist - Title - 02.wav", paste };
+    check (cratesnip::regionFilename (pasted) == japanese + "cut.wav",
+           "export strips controls before removing a pasted extension");
+    const cratesnip::Region onlyControls { { 1, 2 }, "Artist - Title - 02.wav", controls };
+    check (cratesnip::regionFilename (onlyControls) == onlyControls.suggestedFilename,
+           "a name containing only controls uses its suggestion");
     const cratesnip::Region reserved { { 1, 2 }, "Artist - Title - 02.wav", "CON.wav" };
     check (cratesnip::regionFilename (reserved) == "_CON.wav", "reserved device name becomes a filename");
 
