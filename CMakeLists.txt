@@ -22,6 +22,8 @@ target_sources(CrateSnip
     PRIVATE
         src/WindowsAudio.cpp
         src/WindowsAudio.h
+        src/FlacExport.cpp
+        src/FlacExport.h
         src/FoobarRemote.cpp
         src/FoobarRemote.h
         src/EditorComponent.cpp
@@ -58,6 +60,7 @@ if(CRATE_SNIP_BUILD_TESTS)
     target_sources(CrateSnipTests
         PRIVATE
             src/WindowsAudio.cpp
+            src/FlacExport.cpp
             src/Gapless.cpp
             src/LaunchRequest.cpp
             src/RegionAudio.cpp

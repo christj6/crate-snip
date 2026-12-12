@@ -39,6 +39,110 @@ bool near (float actual, float expected)
 {
     return std::abs (actual - expected) < 0.000001f;
 }
+
+#if JUCE_USE_FLAC
+void testTruncatedFlacExport (const juce::File& folder, const std::function<void (bool, const char*)>& check)
+{
+    constexpr int frames = 196608;
+    constexpr int silenceStart = 8192;
+    constexpr int silenceFrames = 4096;
+    juce::TemporaryFile complete (".flac"), truncated (".flac");
+
+    juce::FlacAudioFormat flac;
+    std::unique_ptr<juce::OutputStream> sink = complete.getFile().createOutputStream();
+    auto writer = flac.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                 .withSampleRate (48000)
+                                                 .withNumChannels (1)
+                                                 .withBitsPerSample (16));
+    juce::AudioBuffer<float> samples (1, frames);
+    juce::Random noise (12345);
+    for (int frame = 0; frame < frames; ++frame)
+        samples.setSample (0, frame, (noise.nextFloat() - 0.5f) * 0.8f);
+    samples.clear (0, silenceStart, silenceFrames);
+    if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, frames))
+    {
+        check (false, "write deterministic FLAC fixture");
+        return;
+    }
+    writer.reset();
+
+    juce::MemoryBlock data;
+    if (! complete.getFile().loadFileAsData (data)
+        || ! truncated.getFile().replaceWithData (data.getData(), data.getSize() / 2))
+    {
+        check (false, "truncate FLAC while preserving its original header");
+        return;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    auto declared = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (truncated.getFile()));
+    check (declared != nullptr && declared->lengthInSamples == frames,
+           "truncated FLAC still declares all the original frames");
+    declared.reset();
+
+    const auto completeVersion = cratesnip::SourceFileAccess (complete.getFile()).version();
+    const auto truncatedVersion = cratesnip::SourceFileAccess (truncated.getFile()).version();
+    if (! completeVersion || ! truncatedVersion)
+    {
+        check (false, "capture FLAC fixture versions");
+        return;
+    }
+
+    const auto silence = cratesnip::exportRegions (complete.getFile(), *completeVersion,
+                                                    { { { silenceStart, silenceStart + silenceFrames },
+                                                        "flac-silence.wav", {} } }, folder);
+    if (silence.size() == 1 && silence.front().error.isEmpty())
+    {
+        auto rendered = openWav (silence.front().file);
+        juce::AudioBuffer<float> output (1, silenceFrames);
+        check (rendered != nullptr && rendered->lengthInSamples == silenceFrames
+               && rendered->read (output.getArrayOfWritePointers(), 1, 0, silenceFrames)
+               && output.getMagnitude (0, 0, silenceFrames) == 0,
+               "a complete FLAC exports genuine silence at the requested length");
+        rendered.reset();
+        silence.front().file.deleteFile();
+    }
+    else
+    {
+        check (false, "a complete FLAC exports a genuinely silent cut");
+    }
+
+    const std::vector<cratesnip::Region> cuts {
+        { { frames - 4096, frames }, "flac-missing.wav", {} },
+        { { 0, frames }, "flac-crossing-eof.wav", {} },
+        { { 0, 4096 }, "flac-available.wav", {} }
+    };
+    const auto results = cratesnip::exportRegions (truncated.getFile(), *truncatedVersion, cuts, folder);
+    const auto rejected = [&] (size_t index)
+    {
+        return results.size() == cuts.size() && results[index].error.contains ("FLAC")
+            && results[index].file == juce::File() && ! folder.getChildFile (cuts[index].suggestedFilename).exists();
+    };
+    check (rejected (0), "missing FLAC frames fail export and publish no WAV");
+    check (rejected (1), "FLAC failure after writing valid audio publishes no partial WAV");
+
+    if (results.size() == cuts.size() && results[2].error.isEmpty())
+    {
+        auto rendered = openWav (results[2].file);
+        juce::AudioBuffer<float> output (1, 4096);
+        check (rendered != nullptr && rendered->lengthInSamples == output.getNumSamples()
+               && rendered->read (output.getArrayOfWritePointers(), 1, 0, output.getNumSamples())
+               && output.getMagnitude (0, 0, output.getNumSamples()) > 0.3f,
+               "a complete early cut still exports from a truncated FLAC");
+        check (folder.getNumberOfChildFiles (juce::File::findFiles) == 1,
+               "failed FLAC cuts leave no temporary WAVs");
+    }
+    else
+    {
+        check (false, "a complete early cut still exports from a truncated FLAC");
+    }
+
+    for (const auto& result : results)
+        if (result.file != juce::File())
+            result.file.deleteFile();
+}
+#endif
 } // namespace
 
 int runRegionAudioTests()
@@ -247,6 +351,10 @@ int runRegionAudioTests()
             deepResult.file.deleteFile();
         deepFolder.deleteFile();
     }
+
+   #if JUCE_USE_FLAC
+    testTruncatedFlacExport (folder, check);
+   #endif
 
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },

@@ -1,5 +1,6 @@
 #include "RegionAudio.h"
 #include "WindowsAudio.h"
+#include "FlacExport.h"
 #include "Gapless.h"
 
 #ifndef NOMINMAX
@@ -403,6 +404,10 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
         return { {}, unsupportedChannelCount };
 
     const auto layout = reader != nullptr ? reader->getChannelLayout() : juce::AudioChannelSet();
+   #if JUCE_USE_FLAC
+    auto* flacInput = reader != nullptr && reader->getFormatName() == juce::FlacAudioFormat().getFormatName()
+                    ? reader->input : nullptr;
+   #endif
     auto section = makeRegionReader (std::move (reader), region);
     if (section == nullptr)
         return { {}, "Could not read the selected region." };
@@ -430,17 +435,28 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     if (writer == nullptr)
         return { {}, "Could not create a WAV with the source audio format." };
 
-    constexpr juce::int64 blockSize = 65536;
-    for (juce::int64 offset = 0; offset < section->lengthInSamples;)
+   #if JUCE_USE_FLAC
+    if (flacInput != nullptr)
     {
-        if (cancelled != nullptr && cancelled->load())
-            return { {}, "Export cancelled." };
+        // JUCE's FLAC reader can silently zero-fill a failed seek or short decode.
+        if (const auto error = writeFlacRegion (*flacInput, region, *writer, cancelled); error.isNotEmpty())
+            return { {}, error };
+    }
+    else
+   #endif
+    {
+        constexpr juce::int64 blockSize = 65536;
+        for (juce::int64 offset = 0; offset < section->lengthInSamples;)
+        {
+            if (cancelled != nullptr && cancelled->load())
+                return { {}, "Export cancelled." };
 
-        const auto frames = juce::jmin (blockSize, section->lengthInSamples - offset);
-        if (! writer->writeFromAudioReader (*section, offset, frames))
-            return { {}, "Could not finish writing the WAV." };
+            const auto frames = juce::jmin (blockSize, section->lengthInSamples - offset);
+            if (! writer->writeFromAudioReader (*section, offset, frames))
+                return { {}, "Could not finish writing the WAV." };
 
-        offset += frames;
+            offset += frames;
+        }
     }
 
     if (! writer->flush())
