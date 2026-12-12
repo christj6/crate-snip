@@ -272,12 +272,16 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
 namespace
 {
 
-#if JUCE_USE_OGGVORBIS
-class VorbisSurroundReader final : public juce::AudioFormatReader
+#if JUCE_USE_OGGVORBIS || JUCE_USE_OPUS
+class SurroundChannelReader final : public juce::AudioFormatReader
 {
 public:
-    explicit VorbisSurroundReader (std::unique_ptr<juce::AudioFormatReader> vorbis)
-        : AudioFormatReader (nullptr, vorbis->getFormatName()), source (std::move (vorbis))
+    using ChannelOrder = std::array<int, 8>;
+
+    SurroundChannelReader (std::unique_ptr<juce::AudioFormatReader> reader,
+                           juce::AudioChannelSet outputLayout, ChannelOrder sourceChannels)
+        : AudioFormatReader (nullptr, reader->getFormatName()), source (std::move (reader)),
+          layout (std::move (outputLayout)), sourceForOutput (sourceChannels)
     {
         sampleRate = source->sampleRate;
         bitsPerSample = source->bitsPerSample;
@@ -287,27 +291,26 @@ public:
         metadataValues = source->metadataValues;
     }
 
-    juce::AudioChannelSet getChannelLayout() override { return juce::AudioChannelSet::create5point1(); }
+    juce::AudioChannelSet getChannelLayout() override { return layout; }
 
     bool readSamples (int* const* destination, int destinationChannels, int offset,
                       juce::int64 start, int count) override
     {
-        const auto channel = [destination, destinationChannels] (int index)
+        const auto channels = static_cast<int> (numChannels);
+        std::array<int*, 8> sourceDestinations {};
+        for (int channel = 0; channel < juce::jmin (channels, destinationChannels); ++channel)
         {
-            return index < destinationChannels ? destination[index] : nullptr;
-        };
+            const auto sourceChannel = sourceForOutput[static_cast<size_t> (channel)];
+            sourceDestinations[static_cast<size_t> (sourceChannel)] = destination[channel];
+        }
 
-        // Vorbis outputs FL, FC, FR, BL, BR, LFE. Route those planes into WAV speaker order.
-        const std::array<int*, 6> vorbisDestinations {
-            channel (0), channel (2), channel (1), channel (4), channel (5), channel (3)
-        };
-
-        return source->readSamples (vorbisDestinations.data(), static_cast<int> (vorbisDestinations.size()),
-                                    offset, start, count);
+        return source->readSamples (sourceDestinations.data(), channels, offset, start, count);
     }
 
 private:
     std::unique_ptr<juce::AudioFormatReader> source;
+    juce::AudioChannelSet layout;
+    ChannelOrder sourceForOutput;
 };
 #endif
 
@@ -349,7 +352,21 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
 
            #if JUCE_USE_OGGVORBIS
             if (reader->numChannels == 6 && dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
-                reader = std::make_unique<VorbisSurroundReader> (std::move (reader));
+            {
+                // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
+                constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
+                reader = std::make_unique<SurroundChannelReader> (std::move (reader), juce::AudioChannelSet::create5point1(), order);
+            }
+           #endif
+
+           #if JUCE_USE_OPUS
+            if (reader->numChannels == 8 && dynamic_cast<juce::OpusAudioFormat*> (format) != nullptr)
+            {
+                // JUCE's Opus reader delivers SL/SR before BL/BR. WAV places the back pair first.
+                constexpr SurroundChannelReader::ChannelOrder order { 0, 1, 2, 3, 6, 7, 4, 5 };
+                const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
+                reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+            }
            #endif
 
             return trimToRealAudio (std::move (reader), gapless);
@@ -477,7 +494,7 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     if (reader != nullptr && ! isSupportedChannelCount (reader->numChannels))
         return { {}, unsupportedChannelCount };
 
-    const auto layout = reader != nullptr ? reader->getChannelLayout() : juce::AudioChannelSet();
+    auto layout = reader != nullptr ? reader->getChannelLayout() : juce::AudioChannelSet();
    #if JUCE_USE_FLAC
     auto* flacInput = reader != nullptr && reader->getFormatName() == juce::FlacAudioFormat().getFormatName()
                     ? reader->input : nullptr;
@@ -485,6 +502,18 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     auto section = makeRegionReader (std::move (reader), region);
     if (section == nullptr)
         return { {}, "Could not read the selected region." };
+
+   #if JUCE_USE_FLAC
+    if (flacInput != nullptr && (section->numChannels == 7 || section->numChannels == 8))
+    {
+        const auto flacLayout = readFlacSurroundLayout (*flacInput, section->numChannels, cancelled);
+        if (cancelled != nullptr && cancelled->load())
+            return { {}, "Export cancelled." };
+        if (! flacLayout)
+            return { {}, "Could not read a WAV-compatible speaker layout from the FLAC." };
+        layout = *flacLayout;
+    }
+   #endif
 
     const auto requested = destination.withFileExtension (wavExtension);
     auto target = requested.getNonexistentSibling();

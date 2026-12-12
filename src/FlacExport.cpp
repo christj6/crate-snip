@@ -8,8 +8,10 @@
 
 #include <array>
 #include <bit>
+#include <charconv>
 #include <climits>
 #include <cstdint>
+#include <string_view>
 
 namespace cratesnip
 {
@@ -18,34 +20,50 @@ namespace
 
 constexpr auto missingAudio = "Could not read the selected FLAC audio. The source may be incomplete or damaged.";
 
+struct DeleteDecoder
+{
+    void operator() (FLAC__StreamDecoder* decoder) const { FLAC__stream_decoder_delete (decoder); }
+};
+
 class FlacExport
 {
 public:
-    FlacExport (juce::InputStream& input, FrameRange region, juce::AudioFormatWriter& output,
-                const std::atomic_bool* cancel)
-        : source (input), writer (output), cancelled (cancel), inputLength (source.getTotalLength()),
-          nextFrame (static_cast<FLAC__uint64> (region.getStart())),
-          endFrame (static_cast<FLAC__uint64> (region.getEnd())),
-          samples (static_cast<int> (writer.getNumChannels()), blockSize)
+    FlacExport (juce::InputStream& input, const std::atomic_bool* cancel)
+        : source (input), cancelled (cancel), inputLength (source.getTotalLength())
     {
     }
 
-    juce::String run()
+    std::optional<juce::AudioChannelSet> readSurroundLayout (unsigned int channels)
+    {
+        // FLAC's default 6.1 and 7.1 samples are already in ascending WAV mask order.
+        waveMask = channels == 7 ? 0x70f : 0x63f;
+        if (! readHeaders (readChannelMask))
+            return {};
+
+        constexpr auto waveSpeakerBits = (1u << juce::AudioChannelSet::topRearRight) - 1;
+        if ((waveMask & ~waveSpeakerBits) != 0)
+            return {};
+
+        auto layout = juce::AudioChannelSet::fromWaveChannelMask (static_cast<int> (waveMask));
+        if (layout.size() != static_cast<int> (channels))
+            return {};
+
+        return layout;
+    }
+
+    juce::String run (FrameRange region, juce::AudioFormatWriter& output)
     {
         if (isCancelled())
             return "Export cancelled.";
 
-        std::unique_ptr<FLAC__StreamDecoder, decltype (&FLAC__stream_decoder_delete)>
-            decoder (FLAC__stream_decoder_new(), FLAC__stream_decoder_delete);
-        if (decoder == nullptr || inputLength <= 0 || ! source.setPosition (0))
-            return missingAudio;
-
-        if (FLAC__stream_decoder_init_stream (decoder.get(), readBytes, seek, tell, length, eof,
-                                              writeFrame, nullptr, decodeError, this) != FLAC__STREAM_DECODER_INIT_STATUS_OK)
-            return missingAudio;
-
-        if (! FLAC__stream_decoder_process_until_end_of_metadata (decoder.get()) || decodeFailed)
+        auto decoder = readHeaders (nullptr);
+        if (decoder == nullptr)
             return isCancelled() ? "Export cancelled." : missingAudio;
+
+        writer = &output;
+        nextFrame = static_cast<FLAC__uint64> (region.getStart());
+        endFrame = static_cast<FLAC__uint64> (region.getEnd());
+        samples.emplace (writer->getNumChannels(), blockSize);
 
         // An exact seek delivers the first (possibly partial) frame through writeFrame.
         bool ok = nextFrame == 0 || FLAC__stream_decoder_seek_absolute (decoder.get(), nextFrame);
@@ -66,6 +84,58 @@ public:
     }
 
 private:
+    std::unique_ptr<FLAC__StreamDecoder, DeleteDecoder> readHeaders (FLAC__StreamDecoderMetadataCallback metadata)
+    {
+        std::unique_ptr<FLAC__StreamDecoder, DeleteDecoder> decoder (FLAC__stream_decoder_new());
+        if (decoder == nullptr || inputLength <= 0 || ! source.setPosition (0))
+            return {};
+
+        if (metadata != nullptr
+            && ! FLAC__stream_decoder_set_metadata_respond (decoder.get(), FLAC__METADATA_TYPE_VORBIS_COMMENT))
+            return {};
+
+        if (FLAC__stream_decoder_init_stream (decoder.get(), readBytes, seek, tell, length, eof,
+                                              writeFrame, metadata, decodeError, this) != FLAC__STREAM_DECODER_INIT_STATUS_OK)
+            return {};
+
+        if (! FLAC__stream_decoder_process_until_end_of_metadata (decoder.get()) || decodeFailed)
+            return {};
+
+        return decoder;
+    }
+
+    static void readChannelMask (const FLAC__StreamDecoder*, const FLAC__StreamMetadata* metadata, void* client)
+    {
+        if (metadata->type != FLAC__METADATA_TYPE_VORBIS_COMMENT)
+            return;
+
+        constexpr std::string_view prefix = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=";
+        const auto& comments = metadata->data.vorbis_comment;
+        for (unsigned int index = 0; index < comments.num_comments; ++index)
+        {
+            const auto& entry = comments.comments[index];
+            const std::string_view comment (reinterpret_cast<const char*> (entry.entry), entry.length);
+            if (comment.size() < prefix.size()
+                || juce::CharPointer_ASCII (comment.data()).compareIgnoreCaseUpTo (juce::CharPointer_ASCII (prefix.data()),
+                                                                                 static_cast<int> (prefix.size())) != 0)
+                continue;
+
+            const auto value = comment.substr (prefix.size());
+            auto& self = context (client);
+            if (! value.starts_with ("0x") && ! value.starts_with ("0X"))
+            {
+                self.decodeFailed = true;
+                return;
+            }
+
+            const auto end = value.data() + value.size();
+            const auto [position, error] = std::from_chars (value.data() + 2, end, self.waveMask, 16);
+            if (error != std::errc() || position != end)
+                self.decodeFailed = true;
+            return;
+        }
+    }
+
     bool isCancelled() const { return cancelled != nullptr && cancelled->load(); }
 
     static FlacExport& context (void* client) { return *static_cast<FlacExport*> (client); }
@@ -128,10 +198,10 @@ private:
 
     bool writeSamples (const FLAC__FrameHeader& header, const FLAC__int32* const* data)
     {
-        if (decodeFailed || header.number_type != FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER
+        if (writer == nullptr || decodeFailed || header.number_type != FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER
             || header.number.sample_number != nextFrame
-            || header.channels != static_cast<unsigned int> (writer.getNumChannels())
-            || header.sample_rate != writer.getSampleRate() || header.bits_per_sample == 0 || header.bits_per_sample > 32)
+            || header.channels != static_cast<unsigned int> (writer->getNumChannels())
+            || header.sample_rate != writer->getSampleRate() || header.bits_per_sample == 0 || header.bits_per_sample > 32)
             return false;
 
         const auto frames = static_cast<int> (juce::jmin (endFrame - nextFrame, static_cast<FLAC__uint64> (header.blocksize)));
@@ -143,9 +213,9 @@ private:
 
             const auto count = juce::jmin (blockSize, frames - offset);
             std::array<const int*, FLAC__MAX_CHANNELS + 1> channels {};
-            for (int channel = 0; channel < samples.getNumChannels(); ++channel)
+            for (int channel = 0; channel < samples->getNumChannels(); ++channel)
             {
-                auto* destination = samples.getWritePointer (channel);
+                auto* destination = samples->getWritePointer (channel);
                 for (int sample = 0; sample < count; ++sample)
                 {
                     const auto value = static_cast<std::uint32_t> (data[channel][offset + sample]);
@@ -154,7 +224,7 @@ private:
                 channels[static_cast<size_t> (channel)] = destination;
             }
 
-            if (! writer.write (channels.data(), count))
+            if (! writer->write (channels.data(), count))
             {
                 writeFailed = true;
                 return false;
@@ -169,22 +239,29 @@ private:
 
     static constexpr int blockSize = 4096;
     juce::InputStream& source;
-    juce::AudioFormatWriter& writer;
     const std::atomic_bool* cancelled;
     const juce::int64 inputLength;
-    FLAC__uint64 nextFrame;
-    const FLAC__uint64 endFrame;
-    juce::AudioBuffer<int> samples;
+    juce::AudioFormatWriter* writer = nullptr;
+    FLAC__uint64 nextFrame = 0;
+    FLAC__uint64 endFrame = 0;
+    std::uint32_t waveMask = 0;
+    std::optional<juce::AudioBuffer<int>> samples;
     bool decodeFailed = false;
     bool writeFailed = false;
 };
 
 } // namespace
 
+std::optional<juce::AudioChannelSet> readFlacSurroundLayout (juce::InputStream& source, unsigned int channels,
+                                                            const std::atomic_bool* cancelled)
+{
+    return FlacExport (source, cancelled).readSurroundLayout (channels);
+}
+
 juce::String writeFlacRegion (juce::InputStream& source, FrameRange region, juce::AudioFormatWriter& writer,
                              const std::atomic_bool* cancelled)
 {
-    return FlacExport (source, region, writer, cancelled).run();
+    return FlacExport (source, cancelled).run (region, writer);
 }
 
 } // namespace cratesnip

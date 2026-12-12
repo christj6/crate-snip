@@ -62,7 +62,11 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     const auto length = reader->lengthInSamples;
 
     const auto windowsMedia = file.hasFileExtension ("wma;asf");
-    const auto start = windowsMedia ? juce::jmax (juce::int64 { 0 }, length / 2 - 6144) : length / 4;
+    auto start = windowsMedia ? juce::jmax (juce::int64 { 0 }, length / 2 - 6144) : length / 4;
+    // Opus seek pre-roll can differ between decoders. Use their common starting point
+    // for the independent speaker check.
+    if (referenceFile != juce::File() && file.hasFileExtension ("opus"))
+        start = 0;
     const auto count = static_cast<int> (juce::jmin (windowsMedia ? juce::int64 { 12288 } : juce::int64 { 4096 },
                                                     length - start));
     const cratesnip::FrameRange cut { start, start + count };
@@ -116,7 +120,7 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
 
     if (expectedWavMask != 0 && wav->metadataValues.getValue ("ChannelMask", {}).getIntValue() != expectedWavMask)
         return finish ("Export failed", "The WAV speaker mask differed from the independent reference.");
-    if (channels > 2 && wav->getChannelLayout() != reader->getChannelLayout())
+    if (expectedWavMask == 0 && channels > 2 && wav->getChannelLayout() != reader->getChannelLayout())
         return finish ("Export failed", "The WAV did not preserve the speaker layout.");
 
     juce::AudioBuffer<float> exported (channels, count);

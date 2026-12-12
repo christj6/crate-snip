@@ -5,13 +5,16 @@ param(
     [string] $BuildDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build'),
 
     [switch] $WmaCutsOnly,
-    [switch] $VorbisSurroundOnly
+    [switch] $VorbisSurroundOnly,
+    [switch] $Surround61And71Only
 )
 
 $ErrorActionPreference = 'Stop'
-if ($WmaCutsOnly -and $VorbisSurroundOnly) {
+$focusedChecks = @($WmaCutsOnly, $VorbisSurroundOnly, $Surround61And71Only | Where-Object { $_ })
+if ($focusedChecks.Count -gt 1) {
     throw 'Select one focused audio check at a time.'
 }
+$compareReferences = $VorbisSurroundOnly -or $Surround61And71Only
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application).Source
 $ffprobe = (Get-Command ffprobe.exe -CommandType Application).Source
 $tester = Join-Path $BuildDirectory "CrateSnipTests_artefacts\$Configuration\CrateSnipTests.exe"
@@ -35,6 +38,14 @@ function New-AudioFixture ([string] $File, [string] $Format, [string[]] $Encoder
         Signal = $Signal
         ChannelLayout = $ChannelLayout
     }
+}
+
+function Invoke-FormatProbe ([string[]] $ProbeArguments) {
+    $json = & $tester @ProbeArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "The CrateSnip format probe failed with exit code $LASTEXITCODE."
+    }
+    ($json -join [Environment]::NewLine) | ConvertFrom-Json
 }
 
 $cases = @(
@@ -83,10 +94,27 @@ if ($WmaCutsOnly) {
 elseif ($VorbisSurroundOnly) {
     $cases = @(New-AudioFixture 'vorbis-surround.ogg' 'Ogg Vorbis 5.1' @('-c:a', 'libvorbis') -Signal $surroundSignal -ChannelLayout '5.1')
 }
+elseif ($Surround61And71Only) {
+    $tones = 220, 330, 440, 55, 550, 660, 770, 880 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }
+    # FFmpeg's 6.1 order is FL, FR, FC, LFE, BC, SL, SR. Its 7.1 order uses BL, BR, SL, SR after LFE.
+    $signal61 = "aevalsrc=$($tones[0..6] -join '|'):c=6.1:s=48000:d=1"
+    $signal61Back = "aevalsrc=$($tones[0..6] -join '|'):c=6.1(back):s=48000:d=1"
+    $signal71 = "aevalsrc=$($tones -join '|'):c=7.1:s=48000:d=1"
+    $flacOptions = @('-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24')
+    $taggedFlacOptions = $flacOptions + @('-metadata', 'WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x013F')
+    $cases = @(
+        New-AudioFixture 'surround61.wav' 'WAV PCM 24-bit 6.1' @('-c:a', 'pcm_s24le') -Signal $signal61 -ChannelLayout '6.1'
+        New-AudioFixture 'surround71.wav' 'WAV PCM 24-bit 7.1' @('-c:a', 'pcm_s24le') -Signal $signal71 -ChannelLayout '7.1'
+        New-AudioFixture 'surround61.flac' 'FLAC 6.1' $flacOptions -Signal $signal61 -ChannelLayout '6.1'
+        New-AudioFixture 'surround61-back.flac' 'FLAC 6.1 with explicit back speakers' $taggedFlacOptions -Signal $signal61Back -ChannelLayout '6.1(back)'
+        New-AudioFixture 'surround71.flac' 'FLAC 7.1' $flacOptions -Signal $signal71 -ChannelLayout '7.1'
+        New-AudioFixture 'surround71.opus' 'Ogg Opus 7.1' @('-c:a', 'libopus', '-mapping_family', '1') -Signal $signal71 -ChannelLayout '7.1'
+    )
+}
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-formats-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
-$reference = Join-Path $root 'vorbis-reference.wav'
+$reference = Join-Path $root 'decoded-reference.wav'
 $rows = [ordered]@{}
 $encoded = [System.Collections.Generic.List[string]]::new()
 
@@ -127,22 +155,18 @@ try {
     }
 
     if ($encoded.Count -gt 0) {
-        if ($VorbisSurroundOnly) {
-            & $ffmpeg -hide_banner -loglevel error -nostdin -i $encoded[0] -map 0:a:0 -c:a pcm_f32le $reference
-            if ($LASTEXITCODE -ne 0) {
-                throw 'FFmpeg could not decode the reference WAV.'
+        $results = if ($compareReferences) {
+            foreach ($path in $encoded) {
+                & $ffmpeg -hide_banner -loglevel error -nostdin -y -i $path -map 0:a:0 -c:a pcm_f32le $reference
+                if ($LASTEXITCODE -ne 0) {
+                    throw "FFmpeg could not decode the reference WAV for $([IO.Path]::GetFileName($path))."
+                }
+                Invoke-FormatProbe -ProbeArguments @('--probe-format-reference', $path, $reference)
             }
-            $arguments = @('--probe-format-reference', $encoded[0], $reference)
         }
         else {
-            $arguments = @('--probe-formats') + $encoded.ToArray()
+            Invoke-FormatProbe -ProbeArguments (@('--probe-formats') + $encoded.ToArray())
         }
-        $json = & $tester @arguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "The CrateSnip format probe failed with exit code $LASTEXITCODE."
-        }
-
-        $results = ($json -join [Environment]::NewLine) | ConvertFrom-Json
         foreach ($result in $results) {
             $row = $rows[$result.file]
             $row.Result = $result.status
@@ -150,11 +174,11 @@ try {
             $row.Details = $result.details
         }
     }
-    if ($WmaCutsOnly -or $VorbisSurroundOnly) {
+    if ($focusedChecks.Count -eq 1) {
         $failures = @($rows.Values | Where-Object { $_.Result -ne 'Pass' })
         if ($failures.Count -gt 0) {
             $details = $failures | ForEach-Object { "$($_.Format) ($($_.Result)): $($_.Details)" }
-            $check = if ($WmaCutsOnly) { 'WMA cut' } else { '5.1 Vorbis' }
+            $check = if ($WmaCutsOnly) { 'WMA cut' } elseif ($VorbisSurroundOnly) { '5.1 Vorbis' } else { '6.1 and 7.1 surround' }
             throw ("$check regression test failed.`n" + ($details -join "`n"))
         }
     }

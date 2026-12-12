@@ -9,7 +9,6 @@
 - **Ignore malformed AAC gapless metadata.** A non-hex character in the `iTunSMPB` length reduced a valid 44,100-frame M4A to one frame. Test that the decoder keeps the full length when the file has a valid edit list and a malformed tag. [AAC gapless metadata](../src/Gapless.cpp#L174)
 - **Play the last marked sample in one-shot previews.** With a 48 kHz source and output and 512-frame audio blocks, cuts of 513–515 frames lost an impulse on the final frame. Render two blocks through the preview transport and check that the final marked frame is heard. [Preview transport](../src/EditorComponent.cpp#L493)
 
-- **Export 6.1 FLAC, 7.1 FLAC, and 7.1 Opus with their speaker assignments intact.** All three opened but failed when creating the WAV writer. Use distinct tones for each channel and verify speaker assignments against independent decodes. [WAV layout setup](../src/RegionAudio.cpp#L414)
 - **Keep filename undo tied to the selected region.** When two regions both display `kick`, switching between them can carry over the previous region's undo history. Rename two cuts to the same text, switch regions, invoke Undo, and verify each cut's name. Cover deletion that changes the cut at the selected row. [Region selection](../src/EditorComponent.cpp#L360)
 
 ### Found in the code
