@@ -89,6 +89,8 @@ cmake --build build --config Release --target CrateSnipTests
 
 Use the `-WmaCutsOnly` switch on `Test-AudioFormats.ps1` to run only the WMA and ASF cut checks. The command exits with an error if any fixture fails.
 
+Use `-VorbisSurroundOnly` to check 5.1 Ogg Vorbis separately. CrateSnip maps Vorbis channels to WAV speaker order and uses the front left and right for stereo preview. The regression checks all six exported channels against an independent decode. [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+
 To check a specific file, pass its path directly to the test executable.
 
 ```powershell

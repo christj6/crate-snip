@@ -4,10 +4,14 @@ param(
 
     [string] $BuildDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build'),
 
-    [switch] $WmaCutsOnly
+    [switch] $WmaCutsOnly,
+    [switch] $VorbisSurroundOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WmaCutsOnly -and $VorbisSurroundOnly) {
+    throw 'Select one focused audio check at a time.'
+}
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application).Source
 $ffprobe = (Get-Command ffprobe.exe -CommandType Application).Source
 $tester = Join-Path $BuildDirectory "CrateSnipTests_artefacts\$Configuration\CrateSnipTests.exe"
@@ -76,9 +80,13 @@ $cases = @(
 if ($WmaCutsOnly) {
     $cases = @($cases | Where-Object { [IO.Path]::GetExtension($_.File) -in '.wma', '.asf' })
 }
+elseif ($VorbisSurroundOnly) {
+    $cases = @(New-AudioFixture 'vorbis-surround.ogg' 'Ogg Vorbis 5.1' @('-c:a', 'libvorbis') -Signal $surroundSignal -ChannelLayout '5.1')
+}
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-formats-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
+$reference = Join-Path $root 'vorbis-reference.wav'
 $rows = [ordered]@{}
 $encoded = [System.Collections.Generic.List[string]]::new()
 
@@ -119,8 +127,17 @@ try {
     }
 
     if ($encoded.Count -gt 0) {
-        $arguments = $encoded.ToArray()
-        $json = & $tester --probe-formats @arguments
+        if ($VorbisSurroundOnly) {
+            & $ffmpeg -hide_banner -loglevel error -nostdin -i $encoded[0] -map 0:a:0 -c:a pcm_f32le $reference
+            if ($LASTEXITCODE -ne 0) {
+                throw 'FFmpeg could not decode the reference WAV.'
+            }
+            $arguments = @('--probe-format-reference', $encoded[0], $reference)
+        }
+        else {
+            $arguments = @('--probe-formats') + $encoded.ToArray()
+        }
+        $json = & $tester @arguments
         if ($LASTEXITCODE -ne 0) {
             throw "The CrateSnip format probe failed with exit code $LASTEXITCODE."
         }
@@ -133,16 +150,20 @@ try {
             $row.Details = $result.details
         }
     }
-    if ($WmaCutsOnly) {
+    if ($WmaCutsOnly -or $VorbisSurroundOnly) {
         $failures = @($rows.Values | Where-Object { $_.Result -ne 'Pass' })
         if ($failures.Count -gt 0) {
             $details = $failures | ForEach-Object { "$($_.Format) ($($_.Result)): $($_.Details)" }
-            throw ("WMA cut regression test failed.`n" + ($details -join "`n"))
+            $check = if ($WmaCutsOnly) { 'WMA cut' } else { '5.1 Vorbis' }
+            throw ("$check regression test failed.`n" + ($details -join "`n"))
         }
     }
     $rows.Values
 }
 finally {
+    if (Test-Path -LiteralPath $reference -PathType Leaf) {
+        Remove-Item -LiteralPath $reference
+    }
     foreach ($case in $cases) {
         $path = Join-Path $root $case.File
         if (Test-Path -LiteralPath $path -PathType Leaf) {

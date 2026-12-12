@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 
+#include <array>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -271,6 +272,45 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
 namespace
 {
 
+#if JUCE_USE_OGGVORBIS
+class VorbisSurroundReader final : public juce::AudioFormatReader
+{
+public:
+    explicit VorbisSurroundReader (std::unique_ptr<juce::AudioFormatReader> vorbis)
+        : AudioFormatReader (nullptr, vorbis->getFormatName()), source (std::move (vorbis))
+    {
+        sampleRate = source->sampleRate;
+        bitsPerSample = source->bitsPerSample;
+        lengthInSamples = source->lengthInSamples;
+        numChannels = source->numChannels;
+        usesFloatingPointData = source->usesFloatingPointData;
+        metadataValues = source->metadataValues;
+    }
+
+    juce::AudioChannelSet getChannelLayout() override { return juce::AudioChannelSet::create5point1(); }
+
+    bool readSamples (int* const* destination, int destinationChannels, int offset,
+                      juce::int64 start, int count) override
+    {
+        const auto channel = [destination, destinationChannels] (int index)
+        {
+            return index < destinationChannels ? destination[index] : nullptr;
+        };
+
+        // Vorbis outputs FL, FC, FR, BL, BR, LFE. Route those planes into WAV speaker order.
+        const std::array<int*, 6> vorbisDestinations {
+            channel (0), channel (2), channel (1), channel (4), channel (5), channel (3)
+        };
+
+        return source->readSamples (vorbisDestinations.data(), static_cast<int> (vorbisDestinations.size()),
+                                    offset, start, count);
+    }
+
+private:
+    std::unique_ptr<juce::AudioFormatReader> source;
+};
+#endif
+
 std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
                                                         std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
                                                         const std::atomic_bool* cancelled, AudioOpenError* failure)
@@ -306,6 +346,12 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                     *failure = { reader->getFormatName(), std::move (error) };
                 return {};
             }
+
+           #if JUCE_USE_OGGVORBIS
+            if (reader->numChannels == 6 && dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
+                reader = std::make_unique<VorbisSurroundReader> (std::move (reader));
+           #endif
+
             return trimToRealAudio (std::move (reader), gapless);
         }
     }

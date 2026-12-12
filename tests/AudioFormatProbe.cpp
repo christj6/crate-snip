@@ -25,7 +25,7 @@ bool readSequentialCut (juce::AudioFormatReader& reader, cratesnip::FrameRange c
                         cut.getStart(), decoded.getNumSamples());
 }
 
-juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
+juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, const juce::File& referenceFile)
 {
     juce::var record (new juce::DynamicObject);
     auto* row = record.getDynamicObject();
@@ -68,7 +68,19 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
     const cratesnip::FrameRange cut { start, start + count };
     const auto previewChannels = juce::jmin (2, channels);
     juce::AudioBuffer<float> decoded (channels, count);
-    if (windowsMedia)
+    int expectedWavMask = 0;
+    if (referenceFile != juce::File())
+    {
+        auto reference = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (referenceFile));
+        if (reference != nullptr)
+            expectedWavMask = reference->metadataValues.getValue ("ChannelMask", {}).getIntValue();
+        if (reference == nullptr || expectedWavMask == 0
+            || reference->sampleRate != rate || reference->numChannels != reader->numChannels
+            || reference->lengthInSamples < cut.getEnd()
+            || ! reference->read (decoded.getArrayOfWritePointers(), channels, start, count))
+            return finish ("Decode failed", "Could not read the independent WAV reference and its speaker mask.");
+    }
+    else if (windowsMedia)
     {
         // Bypass CrateSnip's reader setup to get an independent reference.
         auto reference = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (file));
@@ -102,6 +114,8 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
         || wav->numChannels != static_cast<unsigned> (channels) || wav->bitsPerSample != 24)
         return finish ("Export failed", "The WAV did not preserve the region length, sample rate, or channel count.");
 
+    if (expectedWavMask != 0 && wav->metadataValues.getValue ("ChannelMask", {}).getIntValue() != expectedWavMask)
+        return finish ("Export failed", "The WAV speaker mask differed from the independent reference.");
     if (channels > 2 && wav->getChannelLayout() != reader->getChannelLayout())
         return finish ("Export failed", "The WAV did not preserve the speaker layout.");
 
@@ -109,7 +123,8 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
     if (! wav->read (exported.getArrayOfWritePointers(), channels, 0, count))
         return finish ("Export failed", "Could not read back the WAV.");
 
-    constexpr float tolerance = 0.000002f;
+    // The independent floating-point decoder can round differently from JUCE's decoder.
+    const auto tolerance = expectedWavMask != 0 ? 0.00002f : 0.000002f;
     juce::String previewMismatch, exportMismatch;
     for (int channel = 0; channel < channels; ++channel)
     {
@@ -137,14 +152,16 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
 
 } // namespace
 
-int probeAudioFormats (const juce::StringArray& files)
+int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
 
+    const auto directory = juce::File::getCurrentWorkingDirectory();
+    const auto reference = referencePath.isNotEmpty() ? directory.getChildFile (referencePath) : juce::File();
     juce::Array<juce::var> results;
     for (const auto& path : files)
-        results.add (probeFile (formats, juce::File::getCurrentWorkingDirectory().getChildFile (path)));
+        results.add (probeFile (formats, directory.getChildFile (path), reference));
 
     std::cout << juce::JSON::toString (juce::var (results)) << '\n';
     return 0;

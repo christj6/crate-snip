@@ -100,11 +100,21 @@ int runWaveformViewTests();
 int runAacAudioTests();
 int runGaplessTests();
 
-int probeAudioFormats (const juce::StringArray& files);
+int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
 
 int wmain (int argc, wchar_t* argv[])
 {
+    if (argc > 1 && juce::String (argv[1]) == "--probe-format-reference")
+    {
+        if (argc != 4)
+        {
+            std::cerr << "Specify an audio file and a reference WAV.\n";
+            return 1;
+        }
+        return probeAudioFormats ({ juce::String (argv[2]) }, juce::String (argv[3]));
+    }
+
     if (argc > 1 && (juce::String (argv[1]) == "--probe-formats" || juce::String (argv[1]) == "--probe-onsets"))
     {
         juce::StringArray paths;
