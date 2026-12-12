@@ -255,11 +255,13 @@ void EditorComponent::StartupData::openTrack (const juce::File& file, const std:
 
     juce::AudioFormatManager trackFormats;
     trackFormats.registerBasicFormats();
-    auto opened = openAudioReader (trackFormats, file, cancelled);
+    AudioOpenError failure;
+    auto opened = openAudioReader (trackFormats, file, cancelled, &failure);
     if (opened == nullptr || opened->lengthInSamples <= 0 || opened->sampleRate <= 0
         || ! std::isfinite (opened->sampleRate))
     {
-        error = describeAudioOpenFailure (trackFormats, file, opened.get()).message;
+        error = failure.message.isNotEmpty() ? std::move (failure.message)
+                                             : describeAudioOpenFailure (trackFormats, file, opened.get()).message;
         return;
     }
 

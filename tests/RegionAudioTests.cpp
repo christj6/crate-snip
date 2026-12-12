@@ -1,7 +1,9 @@
 #include "RegionAudio.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <functional>
 #include <iostream>
@@ -143,6 +145,110 @@ void testTruncatedFlacExport (const juce::File& folder, const std::function<void
             result.file.deleteFile();
 }
 #endif
+
+void testAiffSampleDepth (const juce::File& folder, const std::function<void (bool, const char*)>& check)
+{
+    constexpr int frames = 16;
+    constexpr int sampleScale = 1 << 26;
+    juce::TemporaryFile supported (".aiff"), unsupported (".aiff");
+
+    juce::AiffAudioFormat aiff;
+    std::unique_ptr<juce::OutputStream> sink = supported.getFile().createOutputStream();
+    auto writer = aiff.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                 .withSampleRate (48000)
+                                                 .withNumChannels (1)
+                                                 .withBitsPerSample (24));
+    std::array<int, frames> samples {};
+    for (int frame = 0; frame < frames; ++frame)
+        samples[static_cast<size_t> (frame)] = (frame - 8) * sampleScale;
+    const int* channels[] = { samples.data(), nullptr };
+    if (writer == nullptr || ! writer->write (channels, frames))
+    {
+        check (false, "write 24-bit big-endian AIFF fixture");
+        return;
+    }
+    writer.reset();
+
+    // The writer puts COMM first. Its sample size follows the channel and frame counts.
+    constexpr auto sampleSizeOffset = 12 + 8 + 2 + 4;
+    juce::MemoryBlock data;
+    if (! supported.getFile().loadFileAsData (data) || data.getSize() < sampleSizeOffset + 2
+        || std::memcmp (static_cast<const char*> (data.getData()) + 8, "AIFFCOMM", 8) != 0
+        || juce::ByteOrder::bigEndianShort (static_cast<const char*> (data.getData()) + sampleSizeOffset) != 24)
+    {
+        check (false, "locate the sample size in the generated AIFF COMM chunk");
+        return;
+    }
+
+    // The PCM already has zero padding in its low four bits.
+    data[sampleSizeOffset + 1] = 20;
+    if (! unsupported.getFile().replaceWithData (data.getData(), data.getSize()))
+    {
+        check (false, "write the 20-bit AIFF fixture");
+        return;
+    }
+
+    const auto supportedVersion = cratesnip::SourceFileAccess (supported.getFile()).version();
+    const auto unsupportedVersion = cratesnip::SourceFileAccess (unsupported.getFile()).version();
+    if (! supportedVersion || ! unsupportedVersion)
+    {
+        check (false, "capture AIFF fixture versions");
+        return;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    const auto reportsDepth = [] (const juce::String& error)
+    {
+        return error.containsIgnoreCase ("AIFF") && error.contains ("20-bit");
+    };
+    cratesnip::AudioOpenError failure;
+    check (cratesnip::openAudioReader (formats, unsupported.getFile(), nullptr, &failure) == nullptr,
+           "20-bit AIFF is rejected before the waveform is opened");
+    check (failure.decoders.containsIgnoreCase ("AIFF") && reportsDepth (failure.message),
+           "the open error identifies the unsupported AIFF bit depth");
+
+    const cratesnip::FrameRange cut { 2, 7 };
+    const auto preview = cratesnip::openVerifiedPreview (formats, unsupported.getFile(), unsupportedVersion, cut, false);
+    check (preview.source == nullptr && reportsDepth (preview.error),
+           "20-bit AIFF is rejected before preview");
+    const auto rejected = cratesnip::exportRegions (unsupported.getFile(), *unsupportedVersion,
+                                                     { { cut, "aiff-20-bit.wav", {} } }, folder);
+    check (rejected.size() == 1 && reportsDepth (rejected.front().error)
+           && rejected.front().file == juce::File() && folder.getNumberOfChildFiles (juce::File::findFiles) == 0,
+           "20-bit AIFF export reports its bit depth and publishes no file");
+    if (rejected.size() == 1 && rejected.front().file != juce::File())
+        rejected.front().file.deleteFile();
+
+    auto reader = cratesnip::openAudioReader (formats, supported.getFile());
+    check (reader != nullptr && reader->bitsPerSample == 24 && reader->lengthInSamples == frames,
+           "24-bit AIFF still opens normally");
+    const auto accepted = cratesnip::exportRegions (supported.getFile(), *supportedVersion,
+                                                     { { cut, "aiff-24-bit.wav", {} } }, folder);
+    if (accepted.size() != 1 || accepted.front().error.isNotEmpty())
+    {
+        check (false, "24-bit AIFF still exports");
+        return;
+    }
+
+    constexpr int cutFrames = 5;
+    auto rendered = openWav (accepted.front().file);
+    juce::AudioBuffer<float> output (1, cutFrames);
+    if (rendered != nullptr && rendered->lengthInSamples == cutFrames
+        && rendered->read (output.getArrayOfWritePointers(), 1, 0, cutFrames))
+    {
+        for (int frame = 0; frame < cutFrames; ++frame)
+            check (near (output.getSample (0, frame), static_cast<float> (cut.getStart() + frame - 8) / 32.0f),
+                   "24-bit AIFF export preserves the selected samples");
+    }
+    else
+    {
+        check (false, "read back exported 24-bit AIFF audio");
+    }
+    rendered.reset();
+    accepted.front().file.deleteFile();
+}
 } // namespace
 
 int runRegionAudioTests()
@@ -355,6 +461,8 @@ int runRegionAudioTests()
    #if JUCE_USE_FLAC
     testTruncatedFlacExport (folder, check);
    #endif
+
+    testAiffSampleDepth (folder, check);
 
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },

@@ -42,13 +42,15 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file)
     if (! file.existsAsFile())
         return finish ("Missing fixture");
 
-    auto reader = cratesnip::openAudioReader (formats, file);
+    cratesnip::AudioOpenError failure;
+    auto reader = cratesnip::openAudioReader (formats, file, nullptr, &failure);
     if (reader == nullptr || ! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0
         || reader->numChannels == 0 || reader->lengthInSamples <= 0)
     {
-        const auto error = cratesnip::describeAudioOpenFailure (formats, file, reader.get());
-        row->setProperty ("decoder", error.decoders);
-        return finish (error.decoders.isEmpty() ? "No decoder" : "Could not open", error.message);
+        if (failure.message.isEmpty())
+            failure = cratesnip::describeAudioOpenFailure (formats, file, reader.get());
+        row->setProperty ("decoder", failure.decoders);
+        return finish (failure.decoders.isEmpty() ? "No decoder" : "Could not open", failure.message);
     }
 
     row->setProperty ("decoder", reader->getFormatName());

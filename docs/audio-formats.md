@@ -50,7 +50,7 @@ CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the 
 | Dolby E-AC-3 | `.eac3` | No decoder | — |
 | DTS | `.dts` | No decoder | — |
 
-The RF64 fixture was recognized as WAV, but the reader did not report a usable audio stream. WMA results use the Windows Media reader available on the test machine. FLAC export requires decodable audio through the end of each cut. A cut with missing frames reports an error and leaves no finished WAV. The regression suite tests truncated audio and genuine silence.
+The RF64 fixture was recognized as WAV, but the reader did not report a usable audio stream. WMA results use the Windows Media reader available on the test machine. FLAC export requires decodable audio through the end of each cut. A cut with missing frames reports an error and leaves no finished WAV. The regression suite tests truncated audio and genuine silence. The AIFF reader handles 8-, 16-, 24-, and 32-bit PCM. CrateSnip rejects other AIFF sample depths, including 20-bit PCM, with a message that recommends converting the file to 24-bit AIFF or WAV.
 
 ## Timing alignment
 

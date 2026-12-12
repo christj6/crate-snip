@@ -79,14 +79,15 @@ private:
 
 inline constexpr auto sourceUnavailable = "The source changed or is unavailable. Reopen the track in CrateSnip.";
 
-std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager&, const juce::File&,
-                                                         const std::atomic_bool* cancelled = nullptr);
-
 struct AudioOpenError
 {
     juce::String decoders;
     juce::String message;
 };
+
+std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager&, const juce::File&,
+                                                         const std::atomic_bool* cancelled = nullptr,
+                                                         AudioOpenError* failure = nullptr);
 
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager&, const juce::File&,
                                         const juce::AudioFormatReader* unusableReader = nullptr);

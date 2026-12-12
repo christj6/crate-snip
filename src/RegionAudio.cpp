@@ -21,6 +21,21 @@ namespace
 constexpr auto exportPathTooLong = "The export path is too long. Shorten the filename or choose a folder with a shorter path.";
 constexpr auto exportFolderTooLong = "The export folder path is too long. Choose a folder with a shorter path.";
 
+juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
+{
+    // Match the AIFF reader's sample conversion, rather than the writer's advertised depths.
+    const auto depth = reader.bitsPerSample;
+    if (depth == 32 || (! reader.usesFloatingPointData && (depth == 8 || depth == 16 || depth == 24)))
+        return {};
+
+    if (reader.getFormatName() != juce::AiffAudioFormat().getFormatName())
+        return {};
+
+    return juce::String (depth) + "-bit "
+           + (reader.usesFloatingPointData ? "floating-point" : "PCM")
+           + " AIFF audio is unsupported.\nConvert the file to 24-bit AIFF or WAV and reopen it.";
+}
+
 bool exceedsWindowsPathLimit (const juce::String& path)
 {
     // CrateSnip uses ordinary Win32 paths, which count UTF-16 units and the terminating null.
@@ -230,7 +245,7 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
                                                          FrameRange region)
 {
     if (reader == nullptr || ! isSupportedChannelCount (reader->numChannels)
-        || region.isEmpty() || region.getStart() < 0
+        || aiffDecodingError (*reader).isNotEmpty() || region.isEmpty() || region.getStart() < 0
         || region.getEnd() > reader->lengthInSamples)
         return {};
 
@@ -258,7 +273,7 @@ namespace
 
 std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
                                                         std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
-                                                        const std::atomic_bool* cancelled)
+                                                        const std::atomic_bool* cancelled, AudioOpenError* failure)
 {
     const auto gapless = readGaplessInfo (*stream, file);
     if (! stream->setPosition (0))
@@ -285,6 +300,12 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
         if (reader != nullptr)
         {
             stream.release(); // The reader now owns the verified stream.
+            if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
+            {
+                if (failure != nullptr)
+                    *failure = { reader->getFormatName(), std::move (error) };
+                return {};
+            }
             return trimToRealAudio (std::move (reader), gapless);
         }
     }
@@ -295,12 +316,15 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
 } // namespace
 
 std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager& formats, const juce::File& file,
-                                                         const std::atomic_bool* cancelled)
+                                                         const std::atomic_bool* cancelled, AudioOpenError* failure)
 {
+    if (failure != nullptr)
+        *failure = {};
+
     const auto sharing = isAacInput (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
     auto stream = std::make_unique<SourceFileAccess> (file, sharing);
     const auto version = stream->version();
-    return version ? openTrackReader (formats, file, std::move (stream), *version, cancelled) : nullptr;
+    return version ? openTrackReader (formats, file, std::move (stream), *version, cancelled, failure) : nullptr;
 }
 
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats, const juce::File& file,
@@ -341,7 +365,11 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (stream->version() != expectedVersion)
         return { {}, sourceUnavailable };
 
-    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, nullptr);
+    AudioOpenError failure;
+    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, nullptr, &failure);
+    if (failure.message.isNotEmpty())
+        return { {}, std::move (failure.message) };
+
     if (auto preview = makePreviewSource (std::move (reader), region, looping))
         return { std::move (preview), {} };
 
@@ -508,9 +536,13 @@ std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion
         if (cancelled != nullptr && cancelled->load())
             break;
 
-        auto reader = openAudioReader (formats, source, cancelled);
-        results.push_back (exportRegion (std::move (reader), region.frames,
-                                         folder.getChildFile (regionFilename (region)), cancelled));
+        AudioOpenError failure;
+        auto reader = openAudioReader (formats, source, cancelled, &failure);
+        if (failure.message.isNotEmpty())
+            results.push_back ({ {}, std::move (failure.message) });
+        else
+            results.push_back (exportRegion (std::move (reader), region.frames,
+                                             folder.getChildFile (regionFilename (region)), cancelled));
     }
     return results;
 }
