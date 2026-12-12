@@ -10,7 +10,6 @@
 - **Ignore malformed AAC gapless metadata.** A non-hex character in the `iTunSMPB` length reduced a valid 44,100-frame M4A to one frame. Test that the decoder keeps the full length when the file has a valid edit list and a malformed tag. [AAC gapless metadata](../src/Gapless.cpp#L174)
 - **Play the last marked sample in one-shot previews.** With a 48 kHz source and output and 512-frame audio blocks, cuts of 513–515 frames lost an impulse on the final frame. Render two blocks through the preview transport and check that the final marked frame is heard. [Preview transport](../src/EditorComponent.cpp#L493)
 
-- **Keep WMA cuts aligned when they start away from zero.** A 44.1 kHz WMA cut placed its first loud sample 4,027 frames (91.3 ms) late in both preview and export. Compare a cut around a known attack with a continuous reference decode for WMA v1 and v2. [Region reader](../src/RegionAudio.cpp#L228)
 - **Fail exports when the requested FLAC frames are missing.** A truncated FLAC exported an all-zero WAV and reported success. Test that a cut beyond the available data returns an error and leaves no final WAV, and that a complete file containing real silence still exports. [WAV writing](../src/RegionAudio.cpp#L427)
 - **Handle 20-bit PCM AIFF safely.** The decoder reported a successful read while leaving a prefilled output buffer unchanged. Test that the 20-bit fixture returns the correct samples or is rejected before preview and export. Keep a 24-bit fixture as a working control. [Audio reader](../src/RegionAudio.cpp#L255)
 - **Export 6.1 FLAC, 7.1 FLAC, and 7.1 Opus with their speaker assignments intact.** All three opened but failed when creating the WAV writer. Use distinct tones for each channel and verify speaker assignments against independent decodes. [WAV layout setup](../src/RegionAudio.cpp#L414)
@@ -19,7 +18,7 @@
 ### Found in the code
 
 - **Send Pause and Resume to the foobar2000 that opened the editor.** The lookup favors a registered or default installation, so a portable player can have disabled controls or another installation can receive the commands. Test a portable-only setup and one where both copies are present. [Player lookup](../src/FoobarRemote.cpp#L8)
-- **Limit AAC cleanup to CrateSnip's temporary files.** Startup deletes unlocked files matching the shared `CrateSnip-AAC-*.tmp` pattern, while CrateSnip's own filenames include a GUID. Test that cleanup removes a stale app-shaped file and preserves a similarly named unrelated file. [AAC cleanup](../src/AacAudio.cpp#L418)
+- **Limit AAC cleanup to CrateSnip's temporary files.** Startup deletes unlocked files matching the shared `CrateSnip-AAC-*.tmp` pattern, while CrateSnip's own filenames include a GUID. Test that cleanup removes a stale app-shaped file and preserves a similarly named unrelated file. [AAC cleanup](../src/WindowsAudio.cpp#L490)
 
 ## Performance issues
 

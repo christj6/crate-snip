@@ -1,5 +1,5 @@
 #include "RegionAudio.h"
-#include "AacAudio.h"
+#include "WindowsAudio.h"
 #include "Gapless.h"
 
 #ifndef NOMINMAX
@@ -252,20 +252,54 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
     return preview;
 }
 
+namespace
+{
+
+std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
+                                                        std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
+                                                        const std::atomic_bool* cancelled)
+{
+    const auto gapless = readGaplessInfo (*stream, file);
+    if (! stream->setPosition (0))
+        return {};
+
+    if (isAacInput (file))
+        return trimToRealAudio (openAacReader (file, std::move (stream), cancelled), gapless);
+
+    // Keep JUCE's file-based decoder order, but decode from the verified file handle.
+    for (auto* format : formats)
+    {
+        if (! format->canHandleFile (file))
+            continue;
+        if (! stream->setPosition (0))
+            break;
+
+       #if JUCE_USE_WINDOWS_MEDIA_FORMAT
+        // Windows Media is registered last, including as a fallback for MP3.
+        if (dynamic_cast<juce::WindowsMediaAudioFormat*> (format) != nullptr)
+            return trimToRealAudio (openWindowsMediaReader (*format, std::move (stream), version, cancelled), gapless);
+       #endif
+
+        std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
+        if (reader != nullptr)
+        {
+            stream.release(); // The reader now owns the verified stream.
+            return trimToRealAudio (std::move (reader), gapless);
+        }
+    }
+
+    return {};
+}
+
+} // namespace
+
 std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager& formats, const juce::File& file,
                                                          const std::atomic_bool* cancelled)
 {
-    std::optional<GaplessInfo> gapless;
-    {
-        juce::FileInputStream stream (file);
-        if (stream.openedOk())
-            gapless = readGaplessInfo (stream, file);
-    }
-
-    if (isAacInput (file))
-        return trimToRealAudio (openAacReader (file, std::make_unique<SourceFileAccess> (file), cancelled), gapless);
-
-    return trimToRealAudio (std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (file)), gapless);
+    const auto sharing = isAacInput (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
+    auto stream = std::make_unique<SourceFileAccess> (file, sharing);
+    const auto version = stream->version();
+    return version ? openTrackReader (formats, file, std::move (stream), *version, cancelled) : nullptr;
 }
 
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats, const juce::File& file,
@@ -306,39 +340,11 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (stream->version() != expectedVersion)
         return { {}, sourceUnavailable };
 
-    // Trim the same padding as openAudioReader, so preview frames match the waveform's.
-    const auto gapless = readGaplessInfo (*stream, file);
-    if (! stream->setPosition (0))
-        return { {}, sourceUnavailable };
+    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, nullptr);
+    if (auto preview = makePreviewSource (std::move (reader), region, looping))
+        return { std::move (preview), {} };
 
-    if (isAacInput (file))
-    {
-        if (auto preview = makePreviewSource (trimToRealAudio (openAacReader (file, std::move (stream), nullptr), gapless),
-                                              region, looping))
-            return { std::move (preview), {} };
-        return { {}, "Could not read the selected AAC region." };
-    }
-
-    // Match JUCE's file-based decoder order, using the verified stream for every attempt.
-    for (auto* format : formats)
-    {
-        if (! format->canHandleFile (file))
-            continue;
-
-        if (! stream->setPosition (0))
-            break;
-
-        std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
-        if (reader != nullptr)
-        {
-            stream.release(); // The reader owns the verified handle from here.
-            if (auto preview = makePreviewSource (trimToRealAudio (std::move (reader), gapless), region, looping))
-                return { std::move (preview), {} };
-            break;
-        }
-    }
-
-    return { {}, "Could not read the selected region." };
+    return { {}, isAacInput (file) ? "Could not read the selected AAC region." : "Could not read the selected region." };
 }
 
 juce::String stripFilenameControls (const juce::String& name)

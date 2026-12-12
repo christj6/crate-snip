@@ -2,11 +2,11 @@
 
 The Windows Release build passed 18 of 37 codec and container combinations in this sweep. Each row represents one generated audio file.
 
-CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the playhead when available. The standalone editor uses Windows Media Foundation for AAC and JUCE’s readers for the other supported formats. AAC is decoded to a temporary audio file when opened, then the waveform, preview, and export read from it. Windows removes the temporary file when the editor closes, even after a crash. A power loss or system crash can leave it in `%TEMP%` as `CrateSnip-AAC-*.tmp`; CrateSnip deletes those leftovers the next time it starts. The decoded audio takes about 21 MB per minute of stereo. Windows N editions need the Media Feature Pack for AAC. [Windows AAC support](https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation) · [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n)
+CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the playhead when available. The standalone editor uses Windows Media Foundation for AAC and JUCE’s readers for the other supported formats. AAC and Windows Media are decoded to temporary PCM when opened. For Windows Media, decoding continuously from frame zero keeps the waveform, preview, and export aligned at nonzero positions. Windows removes the temporary file when the editor closes, even after an app crash. A power loss or system crash can leave a `CrateSnip-AAC-*.tmp` cache file in `%TEMP%`. CrateSnip cleans up those files on startup. The decoded audio takes about 21 MB per minute of stereo. Windows N editions need the Media Feature Pack for AAC. [Windows AAC support](https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation) · [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n)
 
 ## Tested inputs
 
-**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks the WAV’s length, sample rate, channel count, and multichannel speaker layout. It compares every exported channel to the source and checks up to two channels in the preview. The 5.1 WAV fixture has a distinct tone on each of its six channels. The test runs without opening the editor or using an audio device.
+**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks the WAV’s length, sample rate, channel count, and multichannel speaker layout. It compares every exported channel to the source and checks up to two channels in the preview. The 5.1 WAV fixture has a distinct tone on each of its six channels. For WMA and ASF, the probe compares a nonzero cut that straddles an attack with a separate continuous decode from frame zero. The test runs without opening the editor or using an audio device.
 
 **No decoder** means CrateSnip has no reader for that extension. **Could not open** means a reader handles the extension but could not return a usable audio stream for the test file. The editor and the sweep use the same explanation and name the readers tried when available.
 
@@ -86,6 +86,8 @@ cmake -S . -B build -DCRATE_SNIP_BUILD_TESTS=ON
 cmake --build build --config Release --target CrateSnipTests
 .\tests\Test-AudioFormats.ps1 | Format-Table -AutoSize
 ```
+
+Use the `-WmaCutsOnly` switch on `Test-AudioFormats.ps1` to run only the WMA and ASF cut checks. The command exits with an error if any fixture fails.
 
 To check a specific file, pass its path directly to the test executable.
 

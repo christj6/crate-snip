@@ -20,8 +20,8 @@ juce_add_gui_app(CrateSnip
 
 target_sources(CrateSnip
     PRIVATE
-        src/AacAudio.cpp
-        src/AacAudio.h
+        src/WindowsAudio.cpp
+        src/WindowsAudio.h
         src/FoobarRemote.cpp
         src/FoobarRemote.h
         src/EditorComponent.cpp
@@ -57,7 +57,7 @@ if(CRATE_SNIP_BUILD_TESTS)
 
     target_sources(CrateSnipTests
         PRIVATE
-            src/AacAudio.cpp
+            src/WindowsAudio.cpp
             src/Gapless.cpp
             src/LaunchRequest.cpp
             src/RegionAudio.cpp

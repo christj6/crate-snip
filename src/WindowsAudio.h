@@ -21,4 +21,10 @@ int deleteLeftoverDecodedAac (const juce::File& folder = decodedAacFolder());
 std::unique_ptr<juce::AudioFormatReader> openAacReader (const juce::File&, std::unique_ptr<SourceFileAccess>,
                                                       const std::atomic_bool* cancelled);
 
+// Cache a continuous decode because random seeks in the Windows Media reader can shift sample positions.
+std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioFormat&,
+                                                               std::unique_ptr<SourceFileAccess>,
+                                                               const SourceVersion&,
+                                                               const std::atomic_bool* cancelled);
+
 } // namespace cratesnip

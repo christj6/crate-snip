@@ -2,7 +2,9 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string] $Configuration = 'Release',
 
-    [string] $BuildDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build')
+    [string] $BuildDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build'),
+
+    [switch] $WmaCutsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,8 @@ if (-not (Test-Path -LiteralPath $tester -PathType Leaf)) {
 }
 
 $stereoSignal = 'aevalsrc=0.15*sin(2*PI*220*t)|0.10*sin(2*PI*330*t):s=48000:d=1'
+# Put an attack halfway through the source so a nonzero-start cut catches seek errors.
+$wmaSignal = 'aevalsrc=floor(t/2)*0.8*sin(2*PI*351*t)|floor(t/2)*0.65*sin(2*PI*571*t):s=44100:d=4'
 # FL, FR, FC, LFE, BL and BR each get a different tone in the 5.1 fixture.
 $surroundTones = (220, 330, 440, 55, 550, 660 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }) -join '|'
 $surroundSignal = "aevalsrc=${surroundTones}:c=5.1:s=48000:d=1"
@@ -52,9 +56,9 @@ $cases = @(
     New-AudioFixture 'opus.ogg' 'Ogg Opus' @('-c:a', 'libopus', '-f', 'ogg')
     New-AudioFixture 'opus.webm' 'WebM Opus' @('-c:a', 'libopus', '-f', 'webm')
     New-AudioFixture 'opus.mka' 'Matroska Opus' @('-c:a', 'libopus', '-f', 'matroska')
-    New-AudioFixture 'windows1.wma' 'WMA v1' @('-c:a', 'wmav1', '-ar', '44100')
-    New-AudioFixture 'windows2.wma' 'WMA v2' @('-c:a', 'wmav2', '-ar', '44100')
-    New-AudioFixture 'windows2.asf' 'ASF with WMA v2' @('-c:a', 'wmav2', '-ar', '44100')
+    New-AudioFixture 'windows1.wma' 'WMA v1' @('-c:a', 'wmav1') -Signal $wmaSignal
+    New-AudioFixture 'windows2.wma' 'WMA v2' @('-c:a', 'wmav2') -Signal $wmaSignal
+    New-AudioFixture 'windows2.asf' 'ASF with WMA v2' @('-c:a', 'wmav2') -Signal $wmaSignal
     New-AudioFixture 'aac-lc.aac' 'AAC-LC in ADTS' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'adts')
     New-AudioFixture 'aac-lc.m4a' 'AAC-LC in M4A' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'ipod')
     New-AudioFixture 'aac-lc.mp4' 'AAC-LC in audio-only MP4' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'mp4')
@@ -68,6 +72,10 @@ $cases = @(
     New-AudioFixture 'dolby.eac3' 'Dolby E-AC-3' @('-c:a', 'eac3', '-f', 'eac3')
     New-AudioFixture 'dts.dts' 'DTS' @('-c:a', 'dca', '-strict', '-2', '-f', 'dts')
 )
+
+if ($WmaCutsOnly) {
+    $cases = @($cases | Where-Object { [IO.Path]::GetExtension($_.File) -in '.wma', '.asf' })
+}
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-formats-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -123,6 +131,13 @@ try {
             $row.Result = $result.status
             $row.Decoder = $result.decoder
             $row.Details = $result.details
+        }
+    }
+    if ($WmaCutsOnly) {
+        $failures = @($rows.Values | Where-Object { $_.Result -ne 'Pass' })
+        if ($failures.Count -gt 0) {
+            $details = $failures | ForEach-Object { "$($_.Format) ($($_.Result)): $($_.Details)" }
+            throw ("WMA cut regression test failed.`n" + ($details -join "`n"))
         }
     }
     $rows.Values

@@ -1,4 +1,4 @@
-#include "AacAudio.h"
+#include "WindowsAudio.h"
 
 #ifndef NOMINMAX
  #define NOMINMAX
@@ -12,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <mutex>
@@ -194,6 +195,7 @@ class DecodedAudio
 public:
     DecodedAudio()
     {
+        // Keep the existing cache filename pattern so the same startup cleanup handles both decoders.
         const auto file = decodedAacFolder().getChildFile (decodedAacPrefix + juce::Uuid().toString() + decodedAacSuffix);
         handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ | GENERIC_WRITE,
                               0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
@@ -234,11 +236,11 @@ private:
     mutable std::mutex mutex;
 };
 
-class AacReader final : public juce::AudioFormatReader
+class PcmReader final : public juce::AudioFormatReader
 {
 public:
-    explicit AacReader (std::shared_ptr<const DecodedAudio> pcm)
-        : AudioFormatReader (nullptr, aacDecoderName), audio (std::move (pcm))
+    PcmReader (std::shared_ptr<const DecodedAudio> pcm, const juce::String& decoderName)
+        : AudioFormatReader (nullptr, decoderName), audio (std::move (pcm))
     {
         sampleRate = audio->format.rate;
         numChannels = audio->format.channels;
@@ -293,6 +295,30 @@ struct DecodeCache
     std::optional<SourceVersion> version;
     std::weak_ptr<const DecodedAudio> audio;
 };
+
+template <typename Decode>
+std::unique_ptr<juce::AudioFormatReader> openCachedPcm (DecodeCache& cache, const SourceVersion& version,
+                                                      const juce::String& decoderName, Decode decode)
+{
+    {
+        const std::lock_guard lock (cache.mutex);
+        if (version == cache.version)
+            if (auto pcm = cache.audio.lock())
+                return std::make_unique<PcmReader> (std::move (pcm), decoderName);
+    }
+
+    auto pcm = decode();
+    if (pcm == nullptr)
+        return {};
+
+    {
+        const std::lock_guard lock (cache.mutex);
+        cache.version = version;
+        cache.audio = pcm;
+    }
+
+    return std::make_unique<PcmReader> (std::move (pcm), decoderName);
+}
 
 std::optional<PcmFormat> getPcmFormat (IMFSourceReader& reader, DWORD stream)
 {
@@ -403,6 +429,52 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
     return pcm->frames > 0 && input->version() == version ? pcm : nullptr;
 }
 
+std::shared_ptr<const DecodedAudio> decodeWindowsMedia (juce::AudioFormatReader& reader,
+                                                       const SourceFileAccess& source,
+                                                       const SourceVersion& version,
+                                                       const std::atomic_bool* cancelled)
+{
+    if (reader.lengthInSamples <= 0 || ! isSupportedChannelCount (reader.numChannels)
+        || ! std::isfinite (reader.sampleRate) || reader.sampleRate < 1.0
+        || reader.sampleRate > std::numeric_limits<UINT32>::max())
+        return {};
+
+    auto pcm = std::make_shared<DecodedAudio>();
+    if (! pcm->isOpen())
+        return {};
+    const auto channelMask = juce::jmax (0, reader.getChannelLayout().getWaveChannelMask());
+    pcm->format = { static_cast<UINT32> (reader.sampleRate), reader.numChannels, static_cast<UINT32> (channelMask) };
+
+    // Each read starts exactly where the last one ended, avoiding the decoder's timestamp-based seek.
+    constexpr int blockFrames = 4096;
+    const auto channels = static_cast<int> (reader.numChannels);
+    juce::AudioBuffer<float> block (channels, blockFrames);
+    std::vector<float> interleaved (static_cast<size_t> (channels) * blockFrames);
+
+    while (pcm->frames < reader.lengthInSamples)
+    {
+        const auto frames = static_cast<int> (juce::jmin (reader.lengthInSamples - pcm->frames,
+                                                        static_cast<juce::int64> (blockFrames)));
+        if ((cancelled != nullptr && cancelled->load())
+            || ! reader.read (block.getArrayOfWritePointers(), channels, pcm->frames, frames))
+            return {};
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            const auto* samples = block.getReadPointer (channel);
+            for (int frame = 0; frame < frames; ++frame)
+                interleaved[static_cast<size_t> (frame * channels + channel)] = samples[frame];
+        }
+
+        const auto bytes = static_cast<DWORD> (frames * channels * sizeof (float));
+        if (! pcm->append (interleaved.data(), bytes))
+            return {};
+        pcm->frames += frames;
+    }
+
+    return source.version() == version ? pcm : nullptr;
+}
+
 } // namespace
 
 bool isAacInput (const juce::File& file)
@@ -440,24 +512,27 @@ std::unique_ptr<juce::AudioFormatReader> openAacReader (const juce::File& file,
 
     // Each editor window has one track. The waveform keeps the decoded audio alive for that window.
     static DecodeCache cache;
-    {
-        const std::lock_guard lock (cache.mutex);
-        if (version == cache.version)
-            if (auto pcm = cache.audio.lock())
-                return std::make_unique<AacReader> (std::move (pcm));
-    }
+    return openCachedPcm (cache, *version, aacDecoderName,
+                          [&] { return decode (file, std::move (stream), *version, cancelled); });
+}
 
-    auto pcm = decode (file, std::move (stream), *version, cancelled);
-    if (pcm == nullptr)
+std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioFormat& format,
+                                                               std::unique_ptr<SourceFileAccess> stream,
+                                                               const SourceVersion& version,
+                                                               const std::atomic_bool* cancelled)
+{
+    if (stream->version() != version || (cancelled != nullptr && cancelled->load()))
         return {};
 
+    static DecodeCache cache;
+    return openCachedPcm (cache, version, format.getFormatName(), [&]() -> std::shared_ptr<const DecodedAudio>
     {
-        const std::lock_guard lock (cache.mutex);
-        cache.version = version;
-        cache.audio = pcm;
-    }
-
-    return std::make_unique<AacReader> (std::move (pcm));
+        std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (stream.get(), false));
+        if (reader == nullptr)
+            return {};
+        const auto* source = stream.release(); // The reader now owns the verified stream.
+        return decodeWindowsMedia (*reader, *source, version, cancelled);
+    });
 }
 
 } // namespace cratesnip
