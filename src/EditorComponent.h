@@ -12,7 +12,7 @@ class EditorComponent final : public juce::Component,
                               private juce::ListBoxModel
 {
 public:
-    explicit EditorComponent (LaunchRequest);
+    explicit EditorComponent (LaunchRequest, juce::File settingsFile = {});
     ~EditorComponent() override;
 
     void startLoading();
@@ -44,7 +44,6 @@ private:
     juce::int64 currentPreviewFrame() const;
     void exportAll();
     void chooseFolder (bool exportAfterChoosing);
-    void refreshFolder();
     void showExportFolder (bool available);
     struct ExportBatch
     {
@@ -57,6 +56,7 @@ private:
     void setStatus (const juce::String&);
 
     LaunchRequest request;
+    const juce::File exportSettingsFile;
     juce::AudioFormatManager formats;
     std::vector<Region> regions;
     WaveformView waveform { formats, regions };

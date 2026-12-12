@@ -61,12 +61,15 @@ if(CRATE_SNIP_BUILD_TESTS)
         PRIVATE
             src/WindowsAudio.cpp
             src/FlacExport.cpp
+            src/FoobarRemote.cpp
+            src/EditorComponent.cpp
             src/Gapless.cpp
             src/LaunchRequest.cpp
             src/RegionAudio.cpp
             src/WaveformView.cpp
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
+            tests/EditorComponentTests.cpp
             tests/GaplessTests.cpp
             tests/LaunchRequestTests.cpp
             tests/RegionAudioTests.cpp

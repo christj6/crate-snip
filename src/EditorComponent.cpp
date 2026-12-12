@@ -18,16 +18,22 @@ juce::PropertiesFile::Options exportSettingsOptions()
     return options;
 }
 
-juce::File loadExportFolder()
+juce::PropertiesFile openExportSettings (const juce::File& settingsFile)
 {
-    const juce::PropertiesFile settings { exportSettingsOptions() };
+    const auto options = exportSettingsOptions();
+    return juce::PropertiesFile (settingsFile == juce::File() ? options.getDefaultFile() : settingsFile, options);
+}
+
+juce::File loadExportFolder (const juce::File& settingsFile)
+{
+    const auto settings = openExportSettings (settingsFile);
     const auto path = settings.getValue ("exportFolder");
     return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
 }
 
-bool saveExportFolder (const juce::File& folder)
+bool saveExportFolder (const juce::File& settingsFile, const juce::File& folder)
 {
-    juce::PropertiesFile settings { exportSettingsOptions() };
+    auto settings = openExportSettings (settingsFile);
     settings.setValue ("exportFolder", folder.getFullPathName());
     return settings.saveIfNeeded();
 }
@@ -64,8 +70,8 @@ struct EditorComponent::StartupData
     std::unique_ptr<FoobarRemote> foobar;
 };
 
-EditorComponent::EditorComponent (LaunchRequest launchRequest)
-    : request (std::move (launchRequest))
+EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settingsFile)
+    : request (std::move (launchRequest)), exportSettingsFile (std::move (settingsFile))
 {
     juce::Component* const components[] { &waveform, &trackTitle, &trackInfo, &selectionInfo, &folderInfo,
                                           &status, &zoomIn, &zoomOut, &fit, &playhead, &preview,
@@ -216,14 +222,14 @@ void EditorComponent::requestClose (std::function<void()> close)
 void EditorComponent::startLoading()
 {
     fileJobs.addJob ([safe = juce::Component::SafePointer<EditorComponent> (this),
-                      file = request.file, cancelled = &cancelFileJobs]
+                      file = request.file, settingsFile = exportSettingsFile, cancelled = &cancelFileJobs]
     {
         StartupData data;
         data.openTrack (file, cancelled);
         if (cancelled->load())
             return;
 
-        data.exportFolder = loadExportFolder();
+        data.exportFolder = loadExportFolder (settingsFile);
         data.exportFolderAvailable = data.exportFolder != juce::File() && data.exportFolder.isDirectory();
         if (cancelled->load())
             return;
@@ -549,14 +555,6 @@ juce::int64 EditorComponent::currentPreviewFrame() const
     return juce::jlimit (previewRange.getStart(), previewRange.getEnd() - 1, previewRange.getStart() + elapsed);
 }
 
-void EditorComponent::refreshFolder()
-{
-    if (! useSessionFolder)
-        exportFolder = loadExportFolder();
-
-    showExportFolder (exportFolder != juce::File() && exportFolder.isDirectory());
-}
-
 void EditorComponent::showExportFolder (bool available)
 {
     juce::String description = "No export folder selected";
@@ -577,9 +575,11 @@ void EditorComponent::exportAll()
     if (regions.empty() || choosing || exporting)
         return;
 
-    refreshFolder();
     if (exportFolder.isDirectory())
+    {
+        showExportFolder (true);
         beginExport ({ regions, exportFolder });
+    }
     else
         chooseFolder (true);
 }
@@ -589,8 +589,9 @@ void EditorComponent::chooseFolder (bool exportAfterChoosing)
     if (choosing || exporting)
         return;
 
-    refreshFolder();
-    const auto initialFolder = exportFolder.isDirectory() ? exportFolder : request.file.getParentDirectory();
+    const auto available = exportFolder.isDirectory();
+    showExportFolder (available);
+    const auto initialFolder = available ? exportFolder : request.file.getParentDirectory();
     chooser = std::make_unique<juce::FileChooser> ("Choose export folder", initialFolder, "*", false, false, this);
     choosing = true;
     updateControls();
@@ -607,11 +608,11 @@ void EditorComponent::chooseFolder (bool exportAfterChoosing)
                               if (folder.isDirectory())
                               {
                                   safe->exportFolder = folder;
-                                  safe->useSessionFolder = ! saveExportFolder (folder);
-                                  safe->refreshFolder();
+                                  safe->useSessionFolder = ! saveExportFolder (safe->exportSettingsFile, folder);
+                                  safe->showExportFolder (true);
                                   safe->setStatus ({});
                                   if (exportAfterChoosing)
-                                      safe->beginExport ({ safe->regions, safe->exportFolder });
+                                      safe->beginExport ({ safe->regions, folder });
                               }
                               safe->updateControls();
                           });

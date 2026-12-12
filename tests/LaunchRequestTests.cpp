@@ -99,6 +99,7 @@ int runRegionAudioTests();
 int runWaveformViewTests();
 int runAacAudioTests();
 int runGaplessTests();
+int runEditorComponentTests();
 
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
@@ -133,6 +134,7 @@ int wmain (int argc, wchar_t* argv[])
     failures += runWaveformViewTests();
     failures += runAacAudioTests();
     failures += runGaplessTests();
+    failures += runEditorComponentTests();
 
     std::cout << (failures == 0 ? "All CrateSnip tests passed\n" : "CrateSnip tests FAILED\n");
     return failures == 0 ? 0 : 1;
