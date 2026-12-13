@@ -370,7 +370,11 @@ void EditorComponent::selectRegion (int index)
     const auto* region = getRegion (index);
     const auto selected = region != nullptr ? index : -1;
     if (activeRegion != selected)
+    {
         stopPreview();
+        // setText keeps the previous undo history when two cuts have the same name.
+        filename.clear();
+    }
     activeRegion = selected;
 
     juce::SparseSet<int> rows;
@@ -405,6 +409,8 @@ void EditorComponent::removeRegion()
         return;
 
     stopPreview();
+    // Deleting this cut can put the next cut at the same selected row.
+    filename.clear();
     const auto removedIndex = activeRegion;
     regions.erase (regions.begin() + removedIndex);
     regionList.updateContent();

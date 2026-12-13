@@ -1,5 +1,6 @@
 #include "EditorComponent.h"
 
+#include <functional>
 #include <iostream>
 
 namespace
@@ -35,12 +36,74 @@ cratesnip::WaveformView* findWaveform (juce::Component& editor)
     return nullptr;
 }
 
-juce::TextButton* findExportButton (juce::Component& editor)
+juce::TextButton* findButton (juce::Component& editor, const juce::String& text)
 {
     for (auto* child : editor.getChildren())
-        if (auto* button = dynamic_cast<juce::TextButton*> (child); button != nullptr && button->getButtonText() == "Export All")
+        if (auto* button = dynamic_cast<juce::TextButton*> (child); button != nullptr && button->getButtonText() == text)
             return button;
     return nullptr;
+}
+
+void testFilenameUndo (juce::Component& editor, const std::function<bool (bool, const char*)>& check)
+{
+    auto* waveform = findWaveform (editor);
+    auto* remove = findButton (editor, "Remove region");
+    juce::TextEditor* filename = nullptr;
+    juce::ListBox* list = nullptr;
+    for (auto* child : editor.getChildren())
+    {
+        if (auto* field = dynamic_cast<juce::TextEditor*> (child); field != nullptr && field->getTitle() == "WAV filename")
+            filename = field;
+        if (auto* rows = dynamic_cast<juce::ListBox*> (child); rows != nullptr && rows->getTitle() == "Regions")
+            list = rows;
+    }
+
+    if (! check (waveform != nullptr && waveform->onRegionCreated && waveform->onRegionSelected
+                 && filename != nullptr && filename->onTextChange && list != nullptr && list->getListBoxModel() != nullptr
+                 && remove != nullptr && remove->onClick, "find the filename and region editing controls"))
+        return;
+
+    const auto rename = [&] (const juce::String& name)
+    {
+        filename->setHighlightedRegion ({ 0, filename->getTotalNumChars() });
+        filename->insertTextAtCaret (name);
+        filename->onTextChange(); // Apply JUCE's queued callback before switching rows in this test.
+    };
+    const auto undo = [&]
+    {
+        if (! filename->undo())
+            return false;
+        filename->onTextChange();
+        return true;
+    };
+    auto* model = list->getListBoxModel();
+    const auto bothCutsAreNamedKick = [&]
+    {
+        return model->getNameForRow (0) == "kick.wav" && model->getNameForRow (1) == "kick.wav";
+    };
+
+    waveform->onRegionCreated ({ 0, 4 });
+    rename ("kick");
+    waveform->onRegionCreated ({ 4, 8 });
+    const auto suggestedName = filename->getText();
+    rename ("kick");
+    waveform->onRegionSelected (1);
+    check (undo() && filename->getText() == suggestedName, "reselecting the same cut preserves filename undo");
+    check (filename->redo(), "redo the second cut's rename");
+    filename->onTextChange();
+    check (bothCutsAreNamedKick(), "give both cuts the same filename");
+
+    list->selectRow (0);
+    check (! undo(), "switching between equally named cuts clears the previous cut's undo history");
+    check (bothCutsAreNamedKick(), "undo leaves both names intact after switching cuts");
+
+    rename ("snare");
+    rename ("kick");
+    remove->onClick();
+    check (model->getNumRows() == 1 && list->getSelectedRow() == 0 && filename->getText() == "kick",
+           "deleting the selected cut selects the equally named cut that moved into its row");
+    check (! undo(), "deleting a cut clears its filename undo history even if the selected row stays the same");
+    check (model->getNameForRow (0) == "kick.wav", "undo leaves the surviving cut's name intact");
 }
 
 bool showsFolder (const juce::Component& editor, const juce::File& folder)
@@ -117,7 +180,7 @@ int runEditorComponentTests()
 
     cratesnip::EditorComponent first (request, settings.getFile());
     auto* firstWaveform = findWaveform (first);
-    auto* exportButton = findExportButton (first);
+    auto* exportButton = findButton (first, "Export All");
     if (! check (firstWaveform != nullptr && firstWaveform->onRegionCreated
                  && exportButton != nullptr && exportButton->onClick,
                  "find the editor's region and export actions"))
@@ -150,6 +213,7 @@ int runEditorComponentTests()
                 return false;
 
             check (showsFolder (*second, newFolder), "a newly opened window displays the updated default folder");
+            testFilenameUndo (*second, check);
             if (! check (showsFolder (first, originalFolder), "the first window still displays its own folder before exporting"))
                 return true;
             firstWaveform->onRegionCreated ({ 0, 8 });

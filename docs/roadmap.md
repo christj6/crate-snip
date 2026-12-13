@@ -2,10 +2,6 @@
 
 ## Bugs to fix
 
-### Reproduced on Windows
-
-- **Keep filename undo tied to the selected region.** When two regions both display `kick`, switching between them can carry over the previous region's undo history. Rename two cuts to the same text, switch regions, invoke Undo, and verify each cut's name. Cover deletion that changes the cut at the selected row. [Region selection](../src/EditorComponent.cpp#L360)
-
 ### Found in the code
 
 - **Send Pause and Resume to the foobar2000 that opened the editor.** The lookup favors a registered or default installation, so a portable player can have disabled controls or another installation can receive the commands. Test a portable-only setup and one where both copies are present. [Player lookup](../src/FoobarRemote.cpp#L8)
