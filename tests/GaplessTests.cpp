@@ -141,6 +141,15 @@ int runGaplessTests()
     check (apple && apple->skipFrames == 2112 && apple->lengthFrames == 0x20F58 && apple->timescale == 0,
            "iTunes' iTunSMPB tag is preferred to the edit list");
 
+    // Invalid digits and overflowing lengths both used to turn this one-second cut into one frame.
+    for (const auto* malformedLength : { "0000000000000G01", "10000000000000001" })
+    {
+        const auto tag = iTunSmpb (juce::String (" 00000000 00000400 000000BC ") + malformedLength);
+        const auto info = read (movie (join ({ soundTrack (44100, 1024, 1000), tag })), "track.m4a");
+        check (trimmed (44100, 45312, info) == 44100,
+               "a malformed iTunSMPB length falls back to the edit list and preserves all 44,100 frames");
+    }
+
     // LAME, measured: 576 frames of encoder delay plus the decoder's 529, then 756 of padding.
     const auto lame = read (mp3WithLameTag (576, 756), "track.mp3");
     check (lame && lame->skipFrames == 1105, "the LAME tag's encoder delay plus the decoder's delay is skipped");

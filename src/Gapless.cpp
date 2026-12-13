@@ -2,9 +2,11 @@
 
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <limits>
 
 namespace cratesnip
 {
@@ -214,6 +216,19 @@ std::optional<Mp4Box> findChild (juce::InputStream& stream, const Mp4Box& parent
     return found;
 }
 
+std::optional<juce::int64> parseSmpbValue (const juce::String& token)
+{
+    const auto* begin = token.toRawUTF8();
+    const auto* end = begin + token.getNumBytesAsUTF8();
+    juce::uint64 value = 0;
+    const auto [position, error] = std::from_chars (begin, end, value, 16);
+    if (error != std::errc() || position != end
+        || value > static_cast<juce::uint64> (std::numeric_limits<juce::int64>::max()))
+        return {};
+
+    return static_cast<juce::int64> (value);
+}
+
 // iTunes records " 00000000 PPPPPPPP QQQQQQQQ LLLLLLLLLLLLLLLL ..." in hex: priming, padding, length.
 std::optional<GaplessInfo> readITunSmpb (juce::InputStream& stream, const Mp4Box& moov)
 {
@@ -249,10 +264,17 @@ std::optional<GaplessInfo> readITunSmpb (juce::InputStream& stream, const Mp4Box
         if (readText ("name", 4) != "iTunSMPB")
             return true;
 
-        auto values = juce::StringArray::fromTokens (readText ("data", 8), " ", {});
+        auto values = juce::StringArray::fromTokens (readText ("data", 8), " \t\r\n", {});
         values.removeEmptyStrings();
-        if (values.size() >= 4)
-            info = GaplessInfo { values[1].getHexValue64(), values[3].getHexValue64() };
+        if (values.size() < 4 || ! parseSmpbValue (values[0]) || ! parseSmpbValue (values[2]))
+            return true;
+
+        const auto priming = parseSmpbValue (values[1]);
+        const auto length = parseSmpbValue (values[3]);
+        if (! priming || ! length)
+            return true;
+
+        info = GaplessInfo { *priming, *length };
         return false;
     });
     return info;
