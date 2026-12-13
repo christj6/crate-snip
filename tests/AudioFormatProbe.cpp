@@ -154,6 +154,78 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     return finish ("Pass");
 }
 
+juce::var probeMp3File (juce::AudioFormatManager& formats, const juce::File& file, const juce::File& referenceFile)
+{
+    juce::var record (new juce::DynamicObject);
+    auto* row = record.getDynamicObject();
+    row->setProperty ("file", file.getFileName());
+    row->setProperty ("decoder", juce::String());
+
+    const auto finish = [&] (const char* status, const juce::String& details = {})
+    {
+        row->setProperty ("status", juce::String (status));
+        row->setProperty ("details", details);
+        return record;
+    };
+
+    auto reader = cratesnip::openAudioReader (formats, file);
+    auto reference = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (referenceFile));
+    if (reader == nullptr || reference == nullptr || reader->numChannels != reference->numChannels
+        || reader->sampleRate != reference->sampleRate || reader->numChannels == 0)
+        return finish ("Decode failed", "Could not open the MP3 and its independent WAV decode at the same rate.");
+
+    row->setProperty ("decoder", reader->getFormatName());
+    juce::StringArray errors;
+    if (reader->lengthInSamples != reference->lengthInSamples)
+        errors.add ("CrateSnip reported " + juce::String (reader->lengthInSamples)
+                    + " frames. The independent decode had " + juce::String (reference->lengthInSamples) + " frames.");
+
+    if (reader->sampleRate > 24000)
+        return errors.isEmpty() ? finish ("Pass") : finish ("MP3 timing failed", errors.joinIntoString (" "));
+
+    constexpr int loopFrames = 12288;
+    constexpr int blockFrames = 512;
+    const auto start = reference->lengthInSamples / 2 - loopFrames / 2;
+    const cratesnip::FrameRange cut { start, start + loopFrames };
+    const auto channels = static_cast<int> (juce::jmin (2u, reader->numChannels));
+    juce::AudioBuffer<float> referenceAudio (channels, loopFrames);
+    if (start <= 0 || cut.getEnd() > reference->lengthInSamples
+        || ! reference->read (referenceAudio.getArrayOfWritePointers(), channels, start, loopFrames)
+        || referenceAudio.getMagnitude (0, 0, loopFrames) <= 0.1f)
+        return finish ("Invalid fixture", "The independent decode has no audible nonzero-start cut.");
+
+    const auto version = cratesnip::SourceFileAccess (file).version();
+    const auto preview = cratesnip::openVerifiedPreview (formats, file, version, cut, true);
+    if (preview.source == nullptr)
+        errors.add ("Could not start loop preview. " + preview.error);
+    else if (preview.source->getTotalLength() != loopFrames || ! preview.source->isLooping())
+        errors.add ("Loop preview did not preserve the selected frame range.");
+    else
+    {
+        juce::AudioBuffer<float> audition (channels, loopFrames * 2);
+        for (int offset = 0; offset < audition.getNumSamples(); offset += blockFrames)
+            preview.source->getNextAudioBlock ({ &audition, offset, blockFrames });
+
+        if (audition.getMagnitude (0, 0, loopFrames) <= 0.1f)
+            errors.add ("The first loop pass lost the audible part of the marked cut.");
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            const auto* samples = audition.getReadPointer (channel);
+            for (int frame = 0; frame < loopFrames; ++frame)
+            {
+                if (! std::isfinite (samples[frame]) || samples[frame] != samples[loopFrames + frame])
+                {
+                    errors.add ("The second loop pass differed on channel " + juce::String (channel + 1)
+                                + " at marked frame " + juce::String (start + frame) + ".");
+                    break;
+                }
+            }
+        }
+    }
+    return errors.isEmpty() ? finish ("Pass") : finish ("MP3 timing failed", errors.joinIntoString (" "));
+}
+
 } // namespace
 
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath)
@@ -167,6 +239,18 @@ int probeAudioFormats (const juce::StringArray& files, const juce::String& refer
     for (const auto& path : files)
         results.add (probeFile (formats, directory.getChildFile (path), reference));
 
+    std::cout << juce::JSON::toString (juce::var (results)) << '\n';
+    return 0;
+}
+
+int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    const auto directory = juce::File::getCurrentWorkingDirectory();
+    juce::Array<juce::var> results { probeMp3File (formats, directory.getChildFile (mp3Path),
+                                                  directory.getChildFile (referencePath)) };
     std::cout << juce::JSON::toString (juce::var (results)) << '\n';
     return 0;
 }

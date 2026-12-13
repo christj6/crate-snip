@@ -20,7 +20,7 @@ bool readExactly (juce::InputStream& stream, void* destination, int bytes)
     return stream.read (destination, bytes) == bytes;
 }
 
-std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
+std::optional<juce::int64> mp3MetadataEnd (juce::InputStream& stream)
 {
     std::array<juce::uint8, 10> id3 {};
     if (! stream.setPosition (0) || ! readExactly (stream, id3.data(), static_cast<int> (id3.size())))
@@ -34,9 +34,19 @@ std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
             frameStart += 10;
     }
 
+    return frameStart;
+}
+
+std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
+{
+    const auto frameStart = mp3MetadataEnd (stream);
+
     // The tag lives in the first frame, a silent one that decoders skip.
     std::array<juce::uint8, 512> frame {};
-    if (! stream.setPosition (frameStart) || ! readExactly (stream, frame.data(), static_cast<int> (frame.size())))
+    if (! frameStart || ! stream.setPosition (*frameStart))
+        return {};
+    const auto available = static_cast<size_t> (juce::jmax (0, stream.read (frame.data(), static_cast<int> (frame.size()))));
+    if (available < 4)
         return {};
 
     if (frame[0] != 0xff || (frame[1] & 0xe0) != 0xe0 || ((frame[1] >> 1) & 3) != 1)
@@ -45,10 +55,17 @@ std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
     const auto mpeg1 = ((frame[1] >> 3) & 3) == 3;
     const auto mono = ((frame[3] >> 6) & 3) == 3;
     const auto hasCrc = (frame[1] & 1) == 0;
-    size_t position = 4 + (hasCrc ? 2u : 0u) + (mpeg1 ? (mono ? 17u : 32u) : (mono ? 9u : 17u));
+    size_t position = 4 + (mpeg1 ? (mono ? 17u : 32u) : (mono ? 9u : 17u));
 
-    const auto at = [&] (size_t offset, const char* text) { return std::memcmp (frame.data() + offset, text, 4) == 0; };
-    if (! at (position, "Xing") && ! at (position, "Info"))
+    const auto at = [&] (size_t offset)
+    {
+        return offset + 8 <= available
+               && (std::memcmp (frame.data() + offset, "Xing", 4) == 0
+                   || std::memcmp (frame.data() + offset, "Info", 4) == 0);
+    };
+    if (hasCrc && ! at (position))
+        position += 2;
+    if (! at (position))
         return {};
 
     const auto flags = frame[position + 7];
@@ -56,15 +73,19 @@ std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
 
     std::optional<juce::int64> audioFrames;
     if ((flags & 1) != 0)
+    {
+        if (position + 4 > available)
+            return {};
         audioFrames = static_cast<juce::int64> (frame[position]) << 24 | frame[position + 1] << 16
                     | frame[position + 2] << 8 | frame[position + 3];
+    }
     position += (flags & 1) != 0 ? 4u : 0u;
     position += (flags & 2) != 0 ? 4u : 0u;
     position += (flags & 4) != 0 ? 100u : 0u;
     position += (flags & 8) != 0 ? 4u : 0u;
 
     // The LAME tag starts with the encoder's name, e.g. "LAME3.100" or "Lavc61.3.".
-    if (position + 24 > frame.size())
+    if (position + 24 > available)
         return {};
     for (size_t i = 0; i < 4; ++i)
         if (! std::isalnum (frame[position + i]))
@@ -74,12 +95,66 @@ std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
     const juce::int64 encoderDelay = (delays[0] << 4) | (delays[1] >> 4);
     const juce::int64 padding = ((delays[1] & 0x0f) << 8) | delays[2];
 
-    // Prefer the recorded frame count: JUCE reports double the length of MPEG-2 files (22.05 and
-    // 24 kHz). Without it, subtract from the decoded length, which counts whole frames.
+    // Prefer the recorded frame count. Without it, subtract padding from the decoded length.
     const juce::int64 samplesPerFrame = mpeg1 ? 1152 : 576;
     if (audioFrames && *audioFrames * samplesPerFrame > encoderDelay + padding)
         return GaplessInfo { encoderDelay + mp3DecoderDelay, *audioFrames * samplesPerFrame - encoderDelay - padding };
     return GaplessInfo { encoderDelay + mp3DecoderDelay, -(encoderDelay + padding) };
+}
+
+bool isMpegAudioHeader (juce::uint32 header)
+{
+    return (header & 0xffe00000) == 0xffe00000 && ((header >> 19) & 3) != 1
+           && ((header >> 17) & 3) != 0 && ((header >> 12) & 15) != 15
+           && ((header >> 10) & 3) != 3 && (header & 3) != 2;
+}
+
+struct LowRateMp3Header
+{
+    int sampleRate;
+    int bytes;
+    int xingOffset;
+    bool hasCrc;
+};
+
+std::optional<LowRateMp3Header> lowRateMp3Header (juce::uint32 header)
+{
+    const auto version = (header >> 19) & 3;
+    if (! isMpegAudioHeader (header) || version == 3 || ((header >> 17) & 3) != 1)
+        return {};
+
+    constexpr std::array bitrates { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+    constexpr std::array rates { 44100, 48000, 32000 };
+    const auto bitrate = bitrates[(header >> 12) & 15];
+    if (bitrate == 0)
+        return {}; // JUCE cannot open free-format frames. Leave its usual fallback in place.
+
+    const auto rate = rates[(header >> 10) & 3] / (version == 2 ? 2 : 4);
+    const auto padding = static_cast<int> ((header >> 9) & 1);
+    const auto mono = ((header >> 6) & 3) == 3;
+    return LowRateMp3Header { rate, (72000 * bitrate) / rate + padding,
+                              mono ? 13 : 21, (header & (1u << 16)) == 0 };
+}
+
+std::optional<LowRateMp3Header> readLowRateHeader (juce::InputStream& stream, juce::int64 offset)
+{
+    if (! stream.setPosition (offset))
+        return {};
+    return lowRateMp3Header (static_cast<juce::uint32> (stream.readIntBigEndian()));
+}
+
+bool hasXingHeader (juce::InputStream& stream, juce::int64 start, int frameBytes, const LowRateMp3Header& header)
+{
+    const auto hasTag = [&] (int offset)
+    {
+        if (offset + 4 > frameBytes || ! stream.setPosition (start + offset))
+            return false;
+
+        std::array<char, 4> tag {};
+        return readExactly (stream, tag.data(), 4)
+               && (std::memcmp (tag.data(), "Xing", 4) == 0 || std::memcmp (tag.data(), "Info", 4) == 0);
+    };
+    return hasTag (header.xingOffset) || (header.hasCrc && hasTag (header.xingOffset + 2));
 }
 
 struct Mp4Box
@@ -289,6 +364,60 @@ std::optional<GaplessInfo> readGaplessInfo (juce::InputStream& stream, const juc
     if (file.hasFileExtension ("m4a;mp4"))
         return readMp4Gapless (stream);
     return {};
+}
+
+std::optional<juce::int64> findLowRateMp3Start (juce::InputStream& source)
+{
+    const auto start = mp3MetadataEnd (source);
+    if (! start || ! source.setPosition (*start))
+        return {};
+
+    const auto firstHeader = static_cast<juce::uint32> (source.readIntBigEndian());
+    if (isMpegAudioHeader (firstHeader))
+        return lowRateMp3Header (firstHeader) ? start : std::nullopt;
+
+    // Match the reader's bounded sync search for files with junk before the first frame.
+    juce::BufferedInputStream stream (source, 32768);
+    const auto end = juce::jmin (stream.getTotalLength() - 4, *start + 32768);
+    for (auto position = *start + 1; position <= end; ++position)
+    {
+        if (! stream.setPosition (position))
+            break;
+        const auto header = static_cast<juce::uint32> (stream.readIntBigEndian());
+        if (isMpegAudioHeader (header))
+            return lowRateMp3Header (header) ? std::optional<juce::int64> (position) : std::nullopt;
+    }
+
+    return {};
+}
+
+std::optional<LowRateMp3Frames> countLowRateMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+                                                     const std::atomic_bool* cancelled)
+{
+    juce::BufferedInputStream stream (source, 65536);
+    const auto end = stream.getTotalLength();
+    const auto first = readLowRateHeader (stream, firstFrame);
+    if (! first || first->bytes > end - firstFrame)
+        return {};
+
+    // Xing/Info is a metadata packet and contributes no decoded audio frames.
+    const auto audioStart = hasXingHeader (stream, firstFrame, first->bytes, *first) ? firstFrame + first->bytes : firstFrame;
+    auto position = audioStart;
+    juce::int64 samples = 0;
+    while (position <= end - 4)
+    {
+        if (cancelled != nullptr && cancelled->load())
+            return {};
+        const auto header = readLowRateHeader (stream, position);
+        if (! header || header->sampleRate != first->sampleRate || header->bytes > end - position)
+            break;
+        position += header->bytes;
+        samples += 576;
+    }
+
+    if (samples == 0)
+        return {};
+    return LowRateMp3Frames { { audioStart, position }, samples };
 }
 
 std::unique_ptr<juce::AudioFormatReader> trimToRealAudio (std::unique_ptr<juce::AudioFormatReader> reader,

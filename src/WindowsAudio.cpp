@@ -1,4 +1,5 @@
 #include "WindowsAudio.h"
+#include "Gapless.h"
 
 #ifndef NOMINMAX
  #define NOMINMAX
@@ -195,7 +196,7 @@ class DecodedAudio
 public:
     DecodedAudio()
     {
-        // Keep the existing cache filename pattern so the same startup cleanup handles both decoders.
+        // Keep the existing cache filename pattern so the same startup cleanup handles all PCM caches.
         const auto file = decodedAacFolder().getChildFile (decodedAacPrefix + juce::Uuid().toString() + decodedAacSuffix);
         handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ | GENERIC_WRITE,
                               0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
@@ -429,12 +430,12 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
     return pcm->frames > 0 && input->version() == version ? pcm : nullptr;
 }
 
-std::shared_ptr<const DecodedAudio> decodeWindowsMedia (juce::AudioFormatReader& reader,
-                                                       const SourceFileAccess& source,
-                                                       const SourceVersion& version,
-                                                       const std::atomic_bool* cancelled)
+std::shared_ptr<const DecodedAudio> decodeSequentially (juce::AudioFormatReader& reader,
+                                                      juce::int64 framesToDecode, const SourceFileAccess& source,
+                                                      const SourceVersion& version,
+                                                      const std::atomic_bool* cancelled)
 {
-    if (reader.lengthInSamples <= 0 || ! isSupportedChannelCount (reader.numChannels)
+    if (framesToDecode <= 0 || ! isSupportedChannelCount (reader.numChannels)
         || ! std::isfinite (reader.sampleRate) || reader.sampleRate < 1.0
         || reader.sampleRate > std::numeric_limits<UINT32>::max())
         return {};
@@ -445,15 +446,15 @@ std::shared_ptr<const DecodedAudio> decodeWindowsMedia (juce::AudioFormatReader&
     const auto channelMask = juce::jmax (0, reader.getChannelLayout().getWaveChannelMask());
     pcm->format = { static_cast<UINT32> (reader.sampleRate), reader.numChannels, static_cast<UINT32> (channelMask) };
 
-    // Each read starts exactly where the last one ended, avoiding the decoder's timestamp-based seek.
+    // Read contiguously from zero so the native reader never seeks within the decoded audio.
     constexpr int blockFrames = 4096;
     const auto channels = static_cast<int> (reader.numChannels);
     juce::AudioBuffer<float> block (channels, blockFrames);
     std::vector<float> interleaved (static_cast<size_t> (channels) * blockFrames);
 
-    while (pcm->frames < reader.lengthInSamples)
+    while (pcm->frames < framesToDecode)
     {
-        const auto frames = static_cast<int> (juce::jmin (reader.lengthInSamples - pcm->frames,
+        const auto frames = static_cast<int> (juce::jmin (framesToDecode - pcm->frames,
                                                         static_cast<juce::int64> (blockFrames)));
         if ((cancelled != nullptr && cancelled->load())
             || ! reader.read (block.getArrayOfWritePointers(), channels, pcm->frames, frames))
@@ -531,7 +532,31 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
         if (reader == nullptr)
             return {};
         const auto* source = stream.release(); // The reader now owns the verified stream.
-        return decodeWindowsMedia (*reader, *source, version, cancelled);
+        return decodeSequentially (*reader, reader->lengthInSamples, *source, version, cancelled);
+    });
+}
+
+std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat& format, SourceFileAccess& stream,
+                                                             juce::int64 firstFrame, const SourceVersion& version,
+                                                             const std::atomic_bool* cancelled)
+{
+    if (stream.version() != version || (cancelled != nullptr && cancelled->load()))
+        return {};
+
+    static DecodeCache cache;
+    return openCachedPcm (cache, version, format.getFormatName(), [&]() -> std::shared_ptr<const DecodedAudio>
+    {
+        const auto frames = countLowRateMp3Frames (stream, firstFrame, cancelled);
+        if (! frames)
+            return {};
+
+        auto audio = std::make_unique<juce::SubregionStream> (&stream, frames->bytes.getStart(),
+                                                            frames->bytes.getLength(), false);
+        std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (audio.get(), false));
+        if (reader == nullptr)
+            return {};
+        audio.release(); // The decoder owns the substream. The verified file stays open here.
+        return decodeSequentially (*reader, frames->samples, stream, version, cancelled);
     });
 }
 

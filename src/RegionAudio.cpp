@@ -333,6 +333,20 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
         if (! stream->setPosition (0))
             break;
 
+       #if JUCE_USE_MP3AUDIOFORMAT
+        if (dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr)
+        {
+            if (const auto firstFrame = findLowRateMp3Start (*stream))
+            {
+                if (auto reader = openLowRateMp3Reader (*format, *stream, *firstFrame, version, cancelled))
+                    return trimToRealAudio (std::move (reader), gapless);
+                continue; // Leave Windows Media available when the native decoder fails to open.
+            }
+            if (! stream->setPosition (0))
+                break;
+        }
+       #endif
+
        #if JUCE_USE_WINDOWS_MEDIA_FORMAT
         // Windows Media is registered last, including as a fallback for MP3.
         if (dynamic_cast<juce::WindowsMediaAudioFormat*> (format) != nullptr)

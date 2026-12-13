@@ -152,6 +152,14 @@ int runGaplessTests()
            "an MPEG-2 MP3's length comes from its recorded frame count");
     check (trimmed (22050, 133542, halfRate) == 66150, "the frame count corrects JUCE's doubled MPEG-2 length");
 
+    auto protectedFrame = mp3WithLameTag (576, 1242, true, 118);
+    constexpr size_t id3Bytes = 26;
+    static_cast<juce::uint8*> (protectedFrame.getData())[id3Bytes + 1] = 0xf2; // Clear the protection bit.
+    protectedFrame.setSize (128);
+    const auto protectedTag = read (protectedFrame, "track.mp3");
+    check (protectedTag && protectedTag->skipFrames == 1105 && protectedTag->lengthFrames == 66150,
+           "a short CRC-protected MPEG-2 stream keeps the standard Xing offset");
+
     check (! read (mp3WithLameTag (576, 756), "track.aac"), "formats without padding records are left alone");
     check (! read (movie ({}), "track.m4a"), "an M4A with no sound track is left alone");
     check (trimmed (44100, 1000, cratesnip::GaplessInfo { 5000 }) == 1000, "a skip longer than the audio is ignored");

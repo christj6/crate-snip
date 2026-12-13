@@ -103,25 +103,29 @@ int runEditorComponentTests();
 
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
+int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
 
 int wmain (int argc, wchar_t* argv[])
 {
-    if (argc > 1 && juce::String (argv[1]) == "--probe-format-reference")
+    const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
+    if (command == "--probe-format-reference" || command == "--probe-mp3-timing")
     {
         if (argc != 4)
         {
             std::cerr << "Specify an audio file and a reference WAV.\n";
             return 1;
         }
+        if (command == "--probe-mp3-timing")
+            return probeMp3Timing (juce::String (argv[2]), juce::String (argv[3]));
         return probeAudioFormats ({ juce::String (argv[2]) }, juce::String (argv[3]));
     }
 
-    if (argc > 1 && (juce::String (argv[1]) == "--probe-formats" || juce::String (argv[1]) == "--probe-onsets"))
+    if (command == "--probe-formats" || command == "--probe-onsets")
     {
         juce::StringArray paths;
         for (int i = 2; i < argc; ++i)
             paths.add (juce::String (argv[i]));
-        return juce::String (argv[1]) == "--probe-formats" ? probeAudioFormats (paths) : probeOnsets (paths);
+        return command == "--probe-formats" ? probeAudioFormats (paths) : probeOnsets (paths);
     }
 
     testFullRequest();

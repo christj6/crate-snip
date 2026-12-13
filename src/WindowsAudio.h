@@ -27,4 +27,9 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
                                                                const SourceVersion&,
                                                                const std::atomic_bool* cancelled);
 
+// Decode indexed low-rate MP3 frames without JUCE's 1152-sample seek assumption.
+std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&,
+                                                             juce::int64 firstFrame, const SourceVersion&,
+                                                             const std::atomic_bool* cancelled);
+
 } // namespace cratesnip

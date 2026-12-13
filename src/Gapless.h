@@ -2,6 +2,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <atomic>
 #include <optional>
 
 namespace cratesnip
@@ -28,6 +29,17 @@ struct GaplessInfo
     either). The stream's position is left undefined.
 */
 std::optional<GaplessInfo> readGaplessInfo (juce::InputStream&, const juce::File& file);
+
+struct LowRateMp3Frames
+{
+    juce::Range<juce::int64> bytes;
+    juce::int64 samples = 0;
+};
+
+/** Locates MPEG-2 or MPEG-2.5 Layer III audio and counts its complete frames. */
+std::optional<juce::int64> findLowRateMp3Start (juce::InputStream&);
+std::optional<LowRateMp3Frames> countLowRateMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+                                                     const std::atomic_bool* cancelled);
 
 /** Wraps a reader so it starts at the first real sample and stops at the last. Returns the reader
     unchanged when the info doesn't fit it.

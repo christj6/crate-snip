@@ -6,15 +6,16 @@ param(
 
     [switch] $WmaCutsOnly,
     [switch] $VorbisSurroundOnly,
-    [switch] $Surround61And71Only
+    [switch] $Surround61And71Only,
+    [switch] $Mp3TimingOnly
 )
 
 $ErrorActionPreference = 'Stop'
-$focusedChecks = @($WmaCutsOnly, $VorbisSurroundOnly, $Surround61And71Only | Where-Object { $_ })
+$focusedChecks = @($WmaCutsOnly, $VorbisSurroundOnly, $Surround61And71Only, $Mp3TimingOnly | Where-Object { $_ })
 if ($focusedChecks.Count -gt 1) {
     throw 'Select one focused audio check at a time.'
 }
-$compareReferences = $VorbisSurroundOnly -or $Surround61And71Only
+$compareReferences = $VorbisSurroundOnly -or $Surround61And71Only -or $Mp3TimingOnly
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application).Source
 $ffprobe = (Get-Command ffprobe.exe -CommandType Application).Source
 $tester = Join-Path $BuildDirectory "CrateSnipTests_artefacts\$Configuration\CrateSnipTests.exe"
@@ -111,6 +112,18 @@ elseif ($Surround61And71Only) {
         New-AudioFixture 'surround71.opus' 'Ogg Opus 7.1' @('-c:a', 'libopus', '-mapping_family', '1') -Signal $signal71 -ChannelLayout '7.1'
     )
 }
+elseif ($Mp3TimingOnly) {
+    $taggedSignal = $wmaSignal.Replace('s=44100', 's=22050')
+    $cases = @(
+        New-AudioFixture 'mp3-22050-tagged.mp3' 'MP3 22.05 kHz with gapless metadata' @('-c:a', 'libmp3lame', '-b:a', '64k') -Signal $taggedSignal
+        New-AudioFixture 'mp3-22050-vbr-tagless.mp3' 'MP3 22.05 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal $taggedSignal
+        foreach ($rate in 22050, 8000, 48000) {
+            $signal = "aevalsrc=0.4*sin(2*PI*351*t)|0.25*sin(2*PI*571*t):s=$($rate):d=4"
+            $encoder = @('-c:a', 'libmp3lame', '-b:a', '64k', '-write_xing', '0', '-id3v2_version', '0')
+            New-AudioFixture "mp3-$rate-tagless.mp3" "MP3 $rate Hz without gapless metadata" $encoder -Signal $signal
+        }
+    )
+}
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-formats-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -156,12 +169,13 @@ try {
 
     if ($encoded.Count -gt 0) {
         $results = if ($compareReferences) {
+            $probe = if ($Mp3TimingOnly) { '--probe-mp3-timing' } else { '--probe-format-reference' }
             foreach ($path in $encoded) {
                 & $ffmpeg -hide_banner -loglevel error -nostdin -y -i $path -map 0:a:0 -c:a pcm_f32le $reference
                 if ($LASTEXITCODE -ne 0) {
                     throw "FFmpeg could not decode the reference WAV for $([IO.Path]::GetFileName($path))."
                 }
-                Invoke-FormatProbe -ProbeArguments @('--probe-format-reference', $path, $reference)
+                Invoke-FormatProbe -ProbeArguments @($probe, $path, $reference)
             }
         }
         else {
@@ -178,7 +192,10 @@ try {
         $failures = @($rows.Values | Where-Object { $_.Result -ne 'Pass' })
         if ($failures.Count -gt 0) {
             $details = $failures | ForEach-Object { "$($_.Format) ($($_.Result)): $($_.Details)" }
-            $check = if ($WmaCutsOnly) { 'WMA cut' } elseif ($VorbisSurroundOnly) { '5.1 Vorbis' } else { '6.1 and 7.1 surround' }
+            $check = if ($WmaCutsOnly) { 'WMA cut' }
+                     elseif ($VorbisSurroundOnly) { '5.1 Vorbis' }
+                     elseif ($Surround61And71Only) { '6.1 and 7.1 surround' }
+                     else { 'MP3 timing' }
             throw ("$check regression test failed.`n" + ($details -join "`n"))
         }
     }

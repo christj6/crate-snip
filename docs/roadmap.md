@@ -4,7 +4,6 @@
 
 ### Reproduced on Windows
 
-- **Correct low-sample-rate MP3 loop playback and duration.** A 22.05 kHz cut went silent on its second loop pass, and a separate MP3 without a Xing header reported twice its decoded length. Test that two passes of a marked cut match and that the untagged file's frame count agrees with an independent decode. [Preview source](../src/RegionAudio.cpp#L242) · [MP3 gapless metadata](../src/Gapless.cpp#L23)
 - **Ignore malformed AAC gapless metadata.** A non-hex character in the `iTunSMPB` length reduced a valid 44,100-frame M4A to one frame. Test that the decoder keeps the full length when the file has a valid edit list and a malformed tag. [AAC gapless metadata](../src/Gapless.cpp#L174)
 - **Play the last marked sample in one-shot previews.** With a 48 kHz source and output and 512-frame audio blocks, cuts of 513–515 frames lost an impulse on the final frame. Render two blocks through the preview transport and check that the final marked frame is heard. [Preview transport](../src/EditorComponent.cpp#L493)
 
