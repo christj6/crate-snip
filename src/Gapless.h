@@ -41,6 +41,9 @@ std::optional<juce::int64> findLowRateMp3Start (juce::InputStream&);
 std::optional<LowRateMp3Frames> countLowRateMp3Frames (juce::InputStream&, juce::int64 firstFrame,
                                                      const std::atomic_bool* cancelled);
 
+/** Gives the playable interval in the raw reader's frame coordinates. */
+juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader&, const std::optional<GaplessInfo>&);
+
 /** Wraps a reader so it starts at the first real sample and stops at the last. Returns the reader
     unchanged when the info doesn't fit it.
 */

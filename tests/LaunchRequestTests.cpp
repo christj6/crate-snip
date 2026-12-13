@@ -121,12 +121,23 @@ int runFoobarTestEndpoint (const juce::String& name, std::uint64_t cookie);
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
 int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
+int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations);
 
 int wmain (int argc, wchar_t* argv[])
 {
     const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
     if (command == "--foobar-test-endpoint")
         return argc == 4 ? runFoobarTestEndpoint (argv[2], static_cast<std::uint64_t> (juce::String (argv[3]).getLargeIntValue())) : 1;
+
+    if (command == "--benchmark-mp3-batch")
+    {
+        if (argc != 5)
+        {
+            std::cerr << "Specify an MP3, an existing scratch folder, and an iteration count.\n";
+            return 1;
+        }
+        return benchmarkMp3Batch (argv[2], argv[3], juce::String (argv[4]).getIntValue());
+    }
 
     if (command == "--probe-format-reference" || command == "--probe-mp3-timing")
     {

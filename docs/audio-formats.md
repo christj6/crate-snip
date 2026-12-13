@@ -95,6 +95,26 @@ Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, and 7.1 
 
 Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs and checks two passes through a nonzero low-rate loop. CrateSnip counts the actual audio frames in MPEG-2 and MPEG-2.5 MP3s, including files without a Xing header, and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
 
+### MP3 batch export benchmark
+
+Run the benchmark with the Release test executable built and FFmpeg available.
+
+```powershell
+.\tests\Benchmark-Mp3Exports.ps1 -Iterations 3
+```
+
+The script generates a three-minute stereo MP3 at 44.1 kHz and 192 kbps. Use `-Mp3Path` to run against the same saved fixture on two builds. Timings include decoding, WAV writing, and publishing. The script checks the exported WAVs against a continuous JUCE decode written at the same 24-bit precision. The baseline used commit `442c5f3` with the benchmark harness.
+
+| Batch | Before | After |
+| --- | ---: | ---: |
+| Ten 100 ms cuts near 1 second, median of 3 | 0.235 s | 0.101 s |
+| Ten 100 ms cuts near 177 seconds, median of 3 | 8.993 s | 0.746 s |
+| Seven overlapping, out-of-order cuts, one run | 3.250 s | 0.911 s |
+
+All 590,940 samples checked per build matched the continuous decode exactly. CrateSnip decodes standard-rate MP3s forward once per batch and keeps temporary PCM from the first requested start through the last requested end. It writes cuts in the requested order.
+
+### Checking a specific file
+
 To check a specific file, pass its path directly to the test executable.
 
 ```powershell

@@ -442,38 +442,49 @@ std::optional<LowRateMp3Frames> countLowRateMp3Frames (juce::InputStream& source
     return LowRateMp3Frames { { audioStart, position }, samples };
 }
 
-std::unique_ptr<juce::AudioFormatReader> trimToRealAudio (std::unique_ptr<juce::AudioFormatReader> reader,
-                                                         const std::optional<GaplessInfo>& info)
+juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader& reader,
+                                        const std::optional<GaplessInfo>& info)
 {
-    if (reader == nullptr || ! info || reader->sampleRate <= 0)
-        return reader;
+    const juce::Range<juce::int64> full { 0, juce::jmax (juce::int64 { 0 }, reader.lengthInSamples) };
+    if (! info || reader.sampleRate <= 0 || full.isEmpty())
+        return full;
 
     const auto toDecoded = [&] (juce::int64 value)
     {
         return info->timescale == 0 ? value
                                     : static_cast<juce::int64> (std::llround (static_cast<double> (value)
-                                                                              * reader->sampleRate / info->timescale));
+                                                                              * reader.sampleRate / info->timescale));
     };
 
     const auto skip = toDecoded (info->skipFrames);
-    if (skip < 0 || skip >= reader->lengthInSamples)
-        return reader;
+    if (! full.contains (skip))
+        return full;
 
-    const auto available = reader->lengthInSamples - skip;
+    const auto available = full.getEnd() - skip;
     auto length = available;
     if (info->lengthFrames)
     {
         // A negative length is relative to the decoded length (MP3's padding is recorded that way).
-        const auto recorded = *info->lengthFrames < 0 ? reader->lengthInSamples + *info->lengthFrames
+        const auto recorded = *info->lengthFrames < 0 ? full.getEnd() + *info->lengthFrames
                                                       : toDecoded (*info->lengthFrames);
         if (recorded > 0)
             length = juce::jmin (available, recorded);
     }
 
-    if (skip == 0 && length == reader->lengthInSamples)
+    return { skip, skip + length };
+}
+
+std::unique_ptr<juce::AudioFormatReader> trimToRealAudio (std::unique_ptr<juce::AudioFormatReader> reader,
+                                                         const std::optional<GaplessInfo>& info)
+{
+    if (reader == nullptr)
+        return {};
+
+    const auto range = realAudioRange (*reader, info);
+    if (range.isEmpty() || (range.getStart() == 0 && range.getLength() == reader->lengthInSamples))
         return reader;
 
-    return std::make_unique<TrimmedReader> (std::move (reader), skip, length);
+    return std::make_unique<TrimmedReader> (std::move (reader), range.getStart(), range.getLength());
 }
 
 } // namespace cratesnip

@@ -444,11 +444,11 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
 }
 
 std::shared_ptr<const DecodedAudio> decodeSequentially (juce::AudioFormatReader& reader,
-                                                      juce::int64 framesToDecode, const SourceFileAccess& source,
+                                                       FrameRange wanted, const SourceFileAccess& source,
                                                       const SourceVersion& version,
                                                       const std::atomic_bool* cancelled)
 {
-    if (framesToDecode <= 0 || ! isSupportedChannelCount (reader.numChannels)
+    if (wanted.isEmpty() || wanted.getStart() < 0 || ! isSupportedChannelCount (reader.numChannels)
         || ! std::isfinite (reader.sampleRate) || reader.sampleRate < 1.0
         || reader.sampleRate > std::numeric_limits<UINT32>::max())
         return {};
@@ -465,25 +465,32 @@ std::shared_ptr<const DecodedAudio> decodeSequentially (juce::AudioFormatReader&
     juce::AudioBuffer<float> block (channels, blockFrames);
     std::vector<float> interleaved (static_cast<size_t> (channels) * blockFrames);
 
-    while (pcm->frames < framesToDecode)
+    for (juce::int64 position = 0; position < wanted.getEnd();)
     {
-        const auto frames = static_cast<int> (juce::jmin (framesToDecode - pcm->frames,
+        const auto frames = static_cast<int> (juce::jmin (wanted.getEnd() - position,
                                                         static_cast<juce::int64> (blockFrames)));
         if ((cancelled != nullptr && cancelled->load())
-            || ! reader.read (block.getArrayOfWritePointers(), channels, pcm->frames, frames))
+            || ! reader.read (block.getArrayOfWritePointers(), channels, position, frames))
             return {};
+
+        const auto skip = static_cast<int> (juce::jlimit (juce::int64 { 0 }, static_cast<juce::int64> (frames),
+                                                        wanted.getStart() - position));
+        const auto framesToStore = frames - skip;
+        position += frames;
+        if (framesToStore == 0)
+            continue;
 
         for (int channel = 0; channel < channels; ++channel)
         {
-            const auto* samples = block.getReadPointer (channel);
-            for (int frame = 0; frame < frames; ++frame)
+            const auto* samples = block.getReadPointer (channel, skip);
+            for (int frame = 0; frame < framesToStore; ++frame)
                 interleaved[static_cast<size_t> (frame * channels + channel)] = samples[frame];
         }
 
-        const auto bytes = static_cast<DWORD> (frames * channels * sizeof (float));
+        const auto bytes = static_cast<DWORD> (framesToStore * channels * sizeof (float));
         if (! pcm->append (interleaved.data(), bytes))
             return {};
-        pcm->frames += frames;
+        pcm->frames += framesToStore;
     }
 
     return source.version() == version ? pcm : nullptr;
@@ -548,8 +555,18 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
         if (reader == nullptr)
             return {};
         const auto* source = stream.release(); // The reader now owns the verified stream.
-        return decodeSequentially (*reader, reader->lengthInSamples, *source, version, cancelled);
+        return decodeSequentially (*reader, { 0, juce::jmax (juce::int64 { 0 }, reader->lengthInSamples) }, *source, version, cancelled);
     });
+}
+
+std::unique_ptr<juce::AudioFormatReader> cacheSequentialAudio (juce::AudioFormatReader& reader, FrameRange wanted,
+                                                              const SourceFileAccess& source, const SourceVersion& version,
+                                                              const std::atomic_bool* cancelled)
+{
+    if (auto pcm = decodeSequentially (reader, wanted, source, version, cancelled))
+        return std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName());
+
+    return {};
 }
 
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat& format, SourceFileAccess& stream,
@@ -572,7 +589,7 @@ std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat
         if (reader == nullptr)
             return {};
         audio.release(); // The decoder owns the substream. The verified file stays open here.
-        return decodeSequentially (*reader, frames->samples, stream, version, cancelled);
+        return decodeSequentially (*reader, { 0, frames->samples }, stream, version, cancelled);
     });
 }
 

@@ -1,5 +1,7 @@
 #include "RegionAudio.h"
+#include "Gapless.h"
 
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -252,6 +254,160 @@ int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePa
     juce::Array<juce::var> results { probeMp3File (formats, directory.getChildFile (mp3Path),
                                                   directory.getChildFile (referencePath)) };
     std::cout << juce::JSON::toString (juce::var (results)) << '\n';
+    return 0;
+}
+
+int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    const auto directory = juce::File::getCurrentWorkingDirectory();
+    const auto source = directory.getChildFile (mp3Path);
+    const auto folder = directory.getChildFile (outputPath);
+    const cratesnip::SourceFileAccess fileAccess (source);
+    const auto version = fileAccess.version();
+    auto continuous = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (source));
+    if (continuous == nullptr || continuous->getFormatName() != "MP3 file" || continuous->sampleRate < 32000
+        || continuous->sampleRate > 48000 || continuous->numChannels == 0 || ! version || ! folder.isDirectory()
+        || iterations < 1 || iterations > 20)
+    {
+        std::cerr << "Specify a standard-rate MP3 that JUCE can decode, an existing scratch directory, and 1-20 iterations.\n";
+        return 1;
+    }
+
+    auto tagsSource = source.createInputStream();
+    const auto gapless = tagsSource != nullptr ? cratesnip::readGaplessInfo (*tagsSource, source) : std::nullopt;
+    const auto rate = static_cast<juce::int64> (continuous->sampleRate);
+    const auto skip = gapless ? gapless->skipFrames : 0;
+    auto length = continuous->lengthInSamples - skip;
+    if (gapless && gapless->lengthFrames)
+    {
+        const auto recorded = *gapless->lengthFrames;
+        const auto trimmed = recorded < 0 ? continuous->lengthInSamples + recorded : recorded;
+        if (trimmed > 0)
+            length = juce::jmin (length, trimmed);
+    }
+
+    if (length < 6 * rate)
+    {
+        std::cerr << "The MP3 needs at least six seconds of audio.\n";
+        return 1;
+    }
+
+    const auto cutLength = static_cast<int> (rate / 10);
+    const auto stride = rate / 4;
+    const auto early = rate;
+    const auto late = length - 3 * rate;
+
+    // Write the reference from frame zero in one continuous pass. Keeping the priming
+    // in this WAV avoids making the reference decoder seek, including for its first sample.
+    juce::TemporaryFile referenceFile (folder.getChildFile ("continuous.wav"));
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = referenceFile.getFile().createOutputStream();
+    const auto channels = static_cast<int> (continuous->numChannels);
+    auto options = juce::AudioFormatWriterOptions().withSampleRate (continuous->sampleRate)
+                       .withNumChannels (channels).withBitsPerSample (24);
+    auto writer = wav.createWriterFor (stream, options);
+    if (writer == nullptr || ! writer->writeFromAudioReader (*continuous, 0, skip + late + 9 * stride + cutLength))
+    {
+        std::cerr << "Could not continuously decode the benchmark reference.\n";
+        return 1;
+    }
+
+    writer.reset();
+    auto reference = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (referenceFile.getFile()));
+    if (reference == nullptr)
+    {
+        std::cerr << "Could not reopen the benchmark reference WAV.\n";
+        return 1;
+    }
+
+    const auto startsAt = [stride] (juce::int64 start)
+    {
+        std::vector<juce::int64> starts;
+        for (int i = 0; i < 10; ++i)
+            starts.push_back (start + i * stride);
+        return starts;
+    };
+    const auto nearStart = startsAt (early);
+    const auto nearEnd = startsAt (late);
+    const std::vector<juce::int64> overlapping { late + 3 * stride / 5, early, late + stride / 5, late,
+                                                early + stride / 5, late + stride / 5, early + 2 * stride / 5 };
+
+    juce::Array<juce::var> rows;
+    const auto exportBatch = [&] (const juce::String& batch, int iteration, const std::vector<juce::int64>& starts)
+    {
+        std::vector<cratesnip::Region> cuts;
+        for (const auto start : starts)
+        {
+            const auto name = batch + "-" + juce::String (iteration) + "-" + juce::String (cuts.size() + 1) + ".wav";
+            cuts.push_back ({ { start, start + cutLength }, name, {} });
+        }
+
+        const auto before = std::chrono::steady_clock::now();
+        const auto exported = cratesnip::exportRegions (source, *version, cuts, folder);
+        const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - before).count();
+
+        juce::String error;
+        juce::int64 samplesChecked = 0, mismatches = 0;
+        float maximumDifference = 0.0f;
+        juce::AudioBuffer<float> expected (channels, cutLength), actual (channels, cutLength);
+        if (exported.size() != cuts.size())
+            error = "Unexpected number of export results.";
+
+        for (size_t i = 0; i < cuts.size() && error.isEmpty(); ++i)
+        {
+            const auto& cut = cuts[i];
+            const auto& result = exported[i];
+            if (result.error.isNotEmpty() || result.file.getFileName() != cut.suggestedFilename)
+            {
+                error = cut.suggestedFilename + " did not export in order. " + result.error;
+                break;
+            }
+
+            auto output = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (result.file));
+            if (output == nullptr || output->lengthInSamples != cutLength || output->sampleRate != reference->sampleRate
+                || output->numChannels != reference->numChannels || output->bitsPerSample != 24
+                || ! output->read (actual.getArrayOfWritePointers(), channels, 0, cutLength)
+                || ! reference->read (expected.getArrayOfWritePointers(), channels, skip + cut.frames.getStart(), cutLength))
+            {
+                error = "Unexpected WAV format or samples in " + cut.suggestedFilename;
+                break;
+            }
+
+            for (int channel = 0; channel < channels; ++channel)
+                for (int frame = 0; frame < cutLength; ++frame)
+                {
+                    const auto difference = std::abs (actual.getSample (channel, frame) - expected.getSample (channel, frame));
+                    maximumDifference = juce::jmax (maximumDifference, difference);
+                    ++samplesChecked;
+                    if (difference != 0.0f)
+                        ++mismatches;
+                }
+        }
+
+        juce::var record (new juce::DynamicObject);
+        auto* row = record.getDynamicObject();
+        row->setProperty ("Batch", batch);
+        row->setProperty ("Trial", iteration);
+        row->setProperty ("Seconds", seconds);
+        row->setProperty ("Cuts", static_cast<int> (cuts.size()));
+        row->setProperty ("SamplesChecked", samplesChecked);
+        row->setProperty ("MismatchedSamples", mismatches);
+        row->setProperty ("MaxDifference", static_cast<double> (maximumDifference));
+        row->setProperty ("Error", error);
+        rows.add (record);
+    };
+
+    for (int iteration = 1; iteration <= iterations; ++iteration)
+    {
+        exportBatch ("near-start", iteration, nearStart);
+        exportBatch ("near-end", iteration, nearEnd);
+    }
+    exportBatch ("overlap-and-reorder", 1, overlapping);
+
+    std::cout << juce::JSON::toString (juce::var (rows)) << '\n';
     return 0;
 }
 

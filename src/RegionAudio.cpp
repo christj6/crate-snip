@@ -40,6 +40,13 @@ juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
            + " AIFF audio is unsupported.\nConvert the file to 24-bit AIFF or WAV and reopen it.";
 }
 
+bool canReadRegion (const juce::AudioFormatReader* reader, FrameRange region)
+{
+    return reader != nullptr && isSupportedChannelCount (reader->numChannels)
+           && aiffDecodingError (*reader).isEmpty() && ! region.isEmpty()
+           && region.getStart() >= 0 && region.getEnd() <= reader->lengthInSamples;
+}
+
 bool exceedsWindowsPathLimit (const juce::String& path)
 {
     // CrateSnip uses ordinary Win32 paths, which count UTF-16 units and the terminating null.
@@ -248,9 +255,7 @@ int SourceFileAccess::read (void* buffer, int count)
 std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce::AudioFormatReader> reader,
                                                          FrameRange region)
 {
-    if (reader == nullptr || ! isSupportedChannelCount (reader->numChannels)
-        || aiffDecodingError (*reader).isNotEmpty() || region.isEmpty() || region.getStart() < 0
-        || region.getEnd() > reader->lengthInSamples)
+    if (! canReadRegion (reader.get(), region))
         return {};
 
     auto section = std::make_unique<juce::AudioSubsectionReader> (reader.get(), region.getStart(),
@@ -341,9 +346,28 @@ private:
 };
 #endif
 
+struct Mp3Batch
+{
+    const std::vector<Region>& cuts;
+    FrameRange cachedFrames {};
+};
+
+#if JUCE_USE_MP3AUDIOFORMAT
+FrameRange requestedSpan (const std::vector<Region>& cuts, juce::int64 length)
+{
+    const FrameRange available { 0, length };
+    FrameRange span;
+    for (const auto& cut : cuts)
+        if (! cut.frames.isEmpty() && available.contains (cut.frames))
+            span = span.isEmpty() ? cut.frames : span.getUnionWith (cut.frames);
+    return span;
+}
+#endif
+
 std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
                                                         std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
-                                                        const std::atomic_bool* cancelled, AudioOpenError* failure)
+                                                        const std::atomic_bool* cancelled, AudioOpenError* failure,
+                                                        [[maybe_unused]] Mp3Batch* mp3Batch = nullptr)
 {
     const auto gapless = readGaplessInfo (*stream, file);
     if (! stream->setPosition (0))
@@ -361,7 +385,8 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             break;
 
        #if JUCE_USE_MP3AUDIOFORMAT
-        if (dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr)
+        const auto nativeMp3 = dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr;
+        if (nativeMp3)
         {
             if (const auto firstFrame = findLowRateMp3Start (*stream))
             {
@@ -383,7 +408,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
         std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
         if (reader != nullptr)
         {
-            stream.release(); // The reader now owns the verified stream.
+            [[maybe_unused]] const auto* verifiedStream = stream.release(); // Owned by the reader.
             if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
             {
                 if (failure != nullptr)
@@ -407,6 +432,23 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                 constexpr SurroundChannelReader::ChannelOrder order { 0, 1, 2, 3, 6, 7, 4, 5 };
                 const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
                 reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+            }
+           #endif
+
+           #if JUCE_USE_MP3AUDIOFORMAT
+            if (nativeMp3 && mp3Batch != nullptr)
+            {
+                const auto playable = realAudioRange (*reader, gapless);
+                const auto span = requestedSpan (mp3Batch->cuts, playable.getLength());
+                if (! span.isEmpty())
+                {
+                    // Use raw frame coordinates so the decode starts before gapless priming.
+                    auto pcm = cacheSequentialAudio (*reader, span + playable.getStart(), *verifiedStream, version, cancelled);
+                    if (pcm == nullptr && failure != nullptr)
+                        *failure = { reader->getFormatName(), "Could not prepare the MP3 audio for export." };
+                    mp3Batch->cachedFrames = span;
+                    return pcm;
+                }
             }
            #endif
 
@@ -529,8 +571,13 @@ std::vector<Region> failedExportCuts (const std::vector<Region>& cuts, const std
     return failed;
 }
 
-ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, FrameRange region,
-                           const juce::File& destination, const std::atomic_bool* cancelled)
+namespace
+{
+
+constexpr auto unreadableRegion = "Could not read the selected region.";
+
+ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange region,
+                                     const juce::File& destination, const std::atomic_bool* cancelled)
 {
     if (reader != nullptr && ! isSupportedChannelCount (reader->numChannels))
         return { {}, unsupportedChannelCount };
@@ -540,14 +587,14 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     auto* flacInput = reader != nullptr && reader->getFormatName() == juce::FlacAudioFormat().getFormatName()
                     ? reader->input : nullptr;
    #endif
-    auto section = makeRegionReader (std::move (reader), region);
-    if (section == nullptr)
-        return { {}, "Could not read the selected region." };
+    if (! canReadRegion (reader, region))
+        return { {}, unreadableRegion };
+    juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
 
    #if JUCE_USE_FLAC
-    if (flacInput != nullptr && (section->numChannels == 7 || section->numChannels == 8))
+    if (flacInput != nullptr && (section.numChannels == 7 || section.numChannels == 8))
     {
-        const auto flacLayout = readFlacSurroundLayout (*flacInput, section->numChannels, cancelled);
+        const auto flacLayout = readFlacSurroundLayout (*flacInput, section.numChannels, cancelled);
         if (cancelled != nullptr && cancelled->load())
             return { {}, "Export cancelled." };
         if (! flacLayout)
@@ -568,10 +615,10 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
 
     std::unique_ptr<juce::OutputStream> output = std::make_unique<TemporaryExport::Stream> (temporary);
     auto options = juce::AudioFormatWriterOptions()
-                       .withSampleRate (section->sampleRate)
-                       .withNumChannels (static_cast<int> (section->numChannels))
+                       .withSampleRate (section.sampleRate)
+                       .withNumChannels (static_cast<int> (section.numChannels))
                        .withBitsPerSample (24);
-    if (layout.size() == static_cast<int> (section->numChannels))
+    if (layout.size() == static_cast<int> (section.numChannels))
         options = options.withChannelLayout (layout);
 
     juce::WavAudioFormat wav;
@@ -590,13 +637,13 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
    #endif
     {
         constexpr juce::int64 blockSize = 65536;
-        for (juce::int64 offset = 0; offset < section->lengthInSamples;)
+        for (juce::int64 offset = 0; offset < section.lengthInSamples;)
         {
             if (cancelled != nullptr && cancelled->load())
                 return { {}, "Export cancelled." };
 
-            const auto frames = juce::jmin (blockSize, section->lengthInSamples - offset);
-            if (! writer->writeFromAudioReader (*section, offset, frames))
+            const auto frames = juce::jmin (blockSize, section.lengthInSamples - offset);
+            if (! writer->writeFromAudioReader (section, offset, frames))
                 return { {}, "Could not finish writing the WAV." };
 
             offset += frames;
@@ -631,6 +678,49 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
     return { {}, "Could not save the finished WAV." };
 }
 
+std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, const juce::File& source,
+                                         const SourceVersion& version, const std::vector<Region>& regions,
+                                         const juce::File& folder, const std::atomic_bool* cancelled)
+{
+    auto stream = std::make_unique<SourceFileAccess> (source);
+    if (stream->version() != version)
+        return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
+
+    AudioOpenError failure;
+    Mp3Batch batch { regions };
+    auto reader = openTrackReader (formats, source, std::move (stream), version, cancelled, &failure, &batch);
+    if (cancelled != nullptr && cancelled->load())
+        return {};
+    if (reader == nullptr)
+        return std::vector<ExportResult> (regions.size(), { {}, failure.message.isNotEmpty() ? failure.message : unreadableRegion });
+
+    std::vector<ExportResult> results;
+    results.reserve (regions.size());
+    for (const auto& region : regions)
+    {
+        if (cancelled != nullptr && cancelled->load())
+            break;
+        if (! batch.cachedFrames.isEmpty() && ! batch.cachedFrames.contains (region.frames))
+        {
+            results.push_back ({ {}, unreadableRegion });
+            continue;
+        }
+
+        const auto frames = region.frames - batch.cachedFrames.getStart();
+        results.push_back (exportRegionFromReader (reader.get(), frames,
+                                                   folder.getChildFile (regionFilename (region)), cancelled));
+    }
+    return results;
+}
+
+} // namespace
+
+ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, FrameRange region,
+                           const juce::File& destination, const std::atomic_bool* cancelled)
+{
+    return exportRegionFromReader (reader.get(), region, destination, cancelled);
+}
+
 std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion expectedVersion,
                                          const std::vector<Region>& regions, const juce::File& folder,
                                          const std::atomic_bool* cancelled)
@@ -644,6 +734,8 @@ std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
+    if (source.hasFileExtension ("mp3"))
+        return exportMp3Batch (formats, source, expectedVersion, regions, folder, cancelled);
 
     std::vector<ExportResult> results;
     results.reserve (regions.size());

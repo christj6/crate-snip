@@ -2,7 +2,6 @@
 
 ## Performance issues
 
-- **Avoid repeated expensive seeks in MP3 batch exports.** Ten 100 ms cuts took 0.18–0.21 seconds near the start of a three-minute MP3 and 6.92–9.88 seconds near the end. Benchmark both positions and verify that overlapping and out-of-order cuts still match a continuous decode. [Batch export](../src/RegionAudio.cpp#L468)
 - **Keep the editor responsive when adjusting very short MP3 loops.** Preparing a one-frame loop blocked the editor thread for 1.84–3.21 seconds in the test. Benchmark transport setup for short loops and verify that playback follows the latest drag and repeats the selected samples. [Preview setup](../src/EditorComponent.cpp#L493)
 
 ## Current limitations
