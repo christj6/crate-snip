@@ -1,6 +1,6 @@
 #include "RegionAudio.h"
 #include "Gapless.h"
-#include "ShortLoopLoader.h"
+#include "Mp3PreviewLoader.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -260,6 +260,156 @@ int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePa
     return 0;
 }
 
+int probeMp3PreviewAccuracy (const juce::String& mp3Path)
+{
+#if JUCE_USE_MP3AUDIOFORMAT
+    constexpr int channels = 2;
+    constexpr int blockSize = 512;
+    constexpr int boundary = 86447;
+    constexpr int longestCut = 4410;
+    constexpr juce::int64 priming = 1105;
+    constexpr double rate = 44100.0;
+    constexpr float tolerance = 0.000002f;
+
+    const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (mp3Path);
+    const auto version = cratesnip::SourceFileAccess (file).version();
+    auto metadata = file.createInputStream();
+    auto input = file.createInputStream();
+    juce::MP3AudioFormat mp3;
+    std::unique_ptr<juce::AudioFormatReader> raw (input != nullptr ? mp3.createReaderFor (input.release(), true) : nullptr);
+    if (! version || ! metadata || ! raw || raw->sampleRate != rate || raw->numChannels != channels
+        || cratesnip::realAudioRange (*raw, cratesnip::readGaplessInfo (*metadata, file)).getStart() != priming
+        || raw->lengthInSamples < priming + boundary + 1 + longestCut)
+    {
+        std::cerr << "Specify the tagged stereo 44.1 kHz MP3 fixture with 1,105 frames of priming.\n";
+        return 1;
+    }
+
+    // Use a fresh native reader and consume frames from zero. Jumping directly to the first cut
+    // would let the same decoder seek error affect the reference and the preview.
+    constexpr int firstStart = boundary - 1;
+    const cratesnip::FrameRange referenceRange { priming + firstStart, priming + boundary + 1 + longestCut };
+    juce::AudioBuffer<float> reference (channels, static_cast<int> (referenceRange.getLength()));
+    if (! readSequentialCut (*raw, referenceRange, reference) || reference.getMagnitude (0, reference.getNumSamples()) < 0.5f)
+    {
+        std::cerr << "Could not decode an audible reference for the three boundary cuts.\n";
+        return 1;
+    }
+
+    juce::TimeSliceThread readAhead ("MP3 preview accuracy test");
+    if (! readAhead.startThread())
+    {
+        std::cerr << "Could not start the preview reader thread.\n";
+        return 1;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    struct PreviewCase
+    {
+        int frames;
+        bool looping;
+    };
+
+    juce::Array<juce::var> results;
+    bool everyCaseMatched = true;
+    for (const int start : { boundary - 1, boundary, boundary + 1 })
+    {
+        for (const auto mode : { PreviewCase { longestCut, false }, PreviewCase { 4096, true }, PreviewCase { 4097, true } })
+        {
+            const cratesnip::FrameRange cut { start, start + mode.frames };
+            const auto offset = start - firstStart;
+            const auto mismatches = [&] (const juce::AudioBuffer<float>& actual, bool looping, bool quantized)
+            {
+                int count = 0;
+                for (int channel = 0; channel < channels; ++channel)
+                    for (int frame = 0; frame < actual.getNumSamples(); ++frame)
+                    {
+                        const auto position = looping ? frame % mode.frames : frame;
+                        const auto sample = position < mode.frames ? reference.getSample (channel, offset + position) : 0.0f;
+                        const auto expected = quantized ? juce::jlimit (-1.0f, 1.0f, sample) : sample;
+                        if (! (std::abs (actual.getSample (channel, frame) - expected) <= tolerance))
+                            ++count;
+                    }
+                return count;
+            };
+
+            int previewMismatches = 0, wavMismatches = 0;
+            double attachMs = 0.0;
+            juce::StringArray errors;
+            auto preview = cratesnip::openVerifiedPreview (formats, file, version, cut, mode.looping);
+            if (preview.source == nullptr || preview.source->getTotalLength() != mode.frames || preview.source->isLooping() != mode.looping)
+            {
+                errors.add ("Could not prepare the marked preview. " + preview.error);
+            }
+            else
+            {
+                cratesnip::BufferedPreview buffered (std::move (preview.source), readAhead);
+                juce::AudioTransportSource transport;
+                transport.prepareToPlay (blockSize, rate);
+                const auto attaching = std::chrono::steady_clock::now();
+                buffered.attachTo (transport);
+                attachMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - attaching).count();
+                transport.start();
+
+                // Render across loop wraps and beyond the one-shot end. Use normal-sized device blocks.
+                const auto audioFrames = mode.looping ? mode.frames * 2 : mode.frames;
+                const auto renderFrames = ((audioFrames + blockSize - 1) / blockSize + 1) * blockSize;
+                juce::AudioBuffer<float> playback (channels, renderFrames);
+                for (int frame = 0; frame < renderFrames; frame += blockSize)
+                    transport.getNextAudioBlock ({ &playback, frame, blockSize });
+
+                previewMismatches = mismatches (playback, mode.looping, false);
+                if (transport.isPlaying() != mode.looping)
+                    errors.add ("The transport stopped unexpectedly or played past the one-shot end.");
+            }
+
+            juce::TemporaryFile output (".wav");
+            const auto saved = cratesnip::exportRegions (file, *version, { { cut, output.getFile().getFileName(), {} } },
+                                                        output.getFile().getParentDirectory());
+            if (saved.size() != 1 || saved.front().error.isNotEmpty())
+            {
+                errors.add ("Could not export the marked region.");
+            }
+            else
+            {
+                std::unique_ptr<juce::AudioFormatReader> wav (formats.createReaderFor (saved.front().file));
+                juce::AudioBuffer<float> exported (channels, mode.frames);
+                if (wav == nullptr || wav->lengthInSamples != mode.frames || wav->sampleRate != rate || wav->numChannels != channels
+                    || wav->bitsPerSample != 24 || ! wav->read (exported.getArrayOfWritePointers(), channels, 0, mode.frames))
+                {
+                    errors.add ("The exported WAV did not preserve the cut's format or length.");
+                }
+                else
+                {
+                    wavMismatches = mismatches (exported, false, true);
+                }
+            }
+
+            juce::var record (new juce::DynamicObject);
+            auto* row = record.getDynamicObject();
+            row->setProperty ("StartFrame", start);
+            row->setProperty ("Frames", mode.frames);
+            row->setProperty ("Looping", mode.looping);
+            row->setProperty ("AttachMs", attachMs);
+            row->setProperty ("PreviewMismatches", previewMismatches);
+            row->setProperty ("WavMismatches", wavMismatches);
+            row->setProperty ("Error", errors.joinIntoString (" "));
+            results.add (std::move (record));
+            everyCaseMatched = everyCaseMatched && errors.isEmpty() && previewMismatches == 0 && wavMismatches == 0;
+        }
+    }
+
+    std::cout << juce::JSON::toString (juce::var (results)) << '\n';
+    return everyCaseMatched ? 0 : 1;
+#else
+    juce::ignoreUnused (mp3Path);
+    std::cerr << "The MP3 decoder is unavailable.\n";
+    return 1;
+#endif
+}
+
 int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations)
 {
     juce::AudioFormatManager formats;
@@ -444,11 +594,13 @@ bool checkShortLoopEdits (const juce::File& file, const cratesnip::SourceVersion
     int delivered = 0;
     bool matched = true, uiTick = false;
 
-    std::optional<cratesnip::ShortLoopLoader> loader;
-    loader.emplace ([&] (cratesnip::FrameRange frames, cratesnip::VerifiedPreview prepared)
+    std::optional<cratesnip::Mp3PreviewLoader> loader;
+    loader.emplace ([&] (cratesnip::FrameRange frames, bool looping, cratesnip::VerifiedPreview prepared)
     {
-        const auto expected = delivered++ == 0 ? first : latest;
-        if (frames != expected || prepared.source == nullptr || prepared.loopCache == nullptr)
+        const auto expected = delivered == 0 ? first : latest;
+        const auto expectedLoop = delivered++ < 2;
+        if (frames != expected || looping != expectedLoop || prepared.source == nullptr
+            || prepared.source->isLooping() != looping || (looping && prepared.loopCache == nullptr))
         {
             matched = false;
             messages->stopDispatchLoop();
@@ -465,33 +617,42 @@ bool checkShortLoopEdits (const juce::File& file, const cratesnip::SourceVersion
             for (int i = 0; i < blockSize; ++i)
             {
                 const auto referenceFrame = static_cast<int> (frames.getStart() - start + i % frames.getLength());
-                matched = matched && std::abs (output.getSample (channel, i) - reference.getSample (channel, referenceFrame)) <= 0.000002f;
+                const auto sample = ! looping && i >= frames.getLength() ? 0.0f : reference.getSample (channel, referenceFrame);
+                matched = matched && std::abs (output.getSample (channel, i) - sample) <= 0.000002f;
             }
 
         if (delivered == 1)
         {
             firstWindow = std::move (prepared.loopCache);
-            loader->request (file, version, { start + 2, start + 3 });
-            loader->request (file, version, latest);
+            loader->request (file, version, { start + 2, start + 3 }, true);
+            loader->request (file, version, latest, true);
             matched = matched && transport.isPlaying() && transport.getTotalLength() == first.getLength();
             return;
         }
 
-        matched = matched && prepared.loopCache == firstWindow;
+        if (delivered == 2)
+        {
+            matched = matched && prepared.loopCache == firstWindow;
+            loader->request (file, version, latest, true);
+            loader->request (file, version, latest, false);
+            return;
+        }
+
+        matched = matched && ! transport.isPlaying();
         messages->stopDispatchLoop();
     });
 
     if (! juce::MessageManager::callAsync ([&] { uiTick = loader->isPending(); }))
         return false;
 
-    loader->request (file, version, { start, start + 1 });
+    loader->request (file, version, { start, start + 1 }, true);
     loader->cancel();
-    loader->request (file, version, { start + 13, start + 45 });
-    loader->request (file, version, first);
+    loader->request (file, version, { start + 13, start + 45 }, true);
+    loader->request (file, version, first, true);
 
     const LoopEditDeadline deadline;
     messages->runDispatchLoop();
-    return matched && uiTick && delivered == 2;
+    return matched && uiTick && delivered == 3;
 }
 
 } // namespace
@@ -603,7 +764,7 @@ int benchmarkMp3Loops (const juce::String& mp3Path, int iterations)
     std::cout << juce::JSON::toString (juce::var (results)) << '\n';
     if (! checkShortLoopEdits (file, *version, start, reference, readAhead))
     {
-        std::cerr << "Short-loop preparation did not play the latest bounds or reuse the nearby PCM window.\n";
+        std::cerr << "MP3 preview preparation did not apply the latest bounds and mode or reuse the nearby PCM window.\n";
         return 1;
     }
     return allMatch ? 0 : 1;

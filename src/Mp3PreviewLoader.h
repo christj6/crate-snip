@@ -10,17 +10,17 @@
 namespace cratesnip
 {
 
-// The caller requests loops on the message thread. The worker keeps one decode in flight and
-// retains its PCM window for nearby edits. Completion runs on the message thread.
-class ShortLoopLoader final : private juce::AsyncUpdater
+// The caller requests MP3 previews on the message thread. The worker keeps one decode in
+// flight and retains a small PCM window for nearby loop edits. Completion runs on the message thread.
+class Mp3PreviewLoader final : private juce::AsyncUpdater
 {
 public:
-    using Completion = std::function<void (FrameRange, VerifiedPreview)>;
+    using Completion = std::function<void (FrameRange, bool, VerifiedPreview)>;
 
-    explicit ShortLoopLoader (Completion);
-    ~ShortLoopLoader() override;
+    explicit Mp3PreviewLoader (Completion);
+    ~Mp3PreviewLoader() override;
 
-    void request (const juce::File&, const SourceVersion&, FrameRange);
+    void request (const juce::File&, const SourceVersion&, FrameRange, bool looping);
     void cancel();
     bool isPending() const { return desired.has_value(); }
 
@@ -30,6 +30,7 @@ private:
         juce::File file;
         SourceVersion version;
         FrameRange frames;
+        bool looping;
 
         bool operator== (const Request&) const = default;
     };

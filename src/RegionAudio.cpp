@@ -341,12 +341,6 @@ FrameRange padSpan (FrameRange span, juce::int64 length, juce::int64 padding)
 
 } // namespace
 
-bool isShortMp3Loop (const juce::File& file, FrameRange region)
-{
-    return region.getStart() >= 0 && ! region.isEmpty() && region.getLength() <= maxShortLoopFrames
-           && file.hasFileExtension ("mp3");
-}
-
 BufferedPreview::BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource> source, juce::TimeSliceThread& readAhead)
     : BufferingAudioSource (source.get(), readAhead, true, 32768),
       readerRate (source->getAudioFormatReader()->sampleRate),
@@ -421,7 +415,7 @@ private:
 };
 #endif
 
-struct Mp3Batch
+struct Mp3ReadWindow
 {
     std::span<const Region> cuts;
     FrameRange cachedFrames {};
@@ -443,7 +437,7 @@ FrameRange requestedSpan (std::span<const Region> cuts, juce::int64 length)
 std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
                                                         std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
                                                         const std::atomic_bool* cancelled, AudioOpenError* failure,
-                                                        [[maybe_unused]] Mp3Batch* mp3Batch = nullptr)
+                                                        [[maybe_unused]] Mp3ReadWindow* mp3Window = nullptr)
 {
     const auto gapless = readGaplessInfo (*stream, file);
     if (! stream->setPosition (0))
@@ -512,18 +506,18 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
            #endif
 
            #if JUCE_USE_MP3AUDIOFORMAT
-            if (nativeMp3 && mp3Batch != nullptr)
+            if (nativeMp3 && mp3Window != nullptr)
             {
                 const auto playable = realAudioRange (*reader, gapless);
-                const auto requested = requestedSpan (mp3Batch->cuts, playable.getLength());
+                const auto requested = requestedSpan (mp3Window->cuts, playable.getLength());
                 if (! requested.isEmpty())
                 {
-                    const auto span = padSpan (requested, playable.getLength(), mp3Batch->padding);
+                    const auto span = padSpan (requested, playable.getLength(), mp3Window->padding);
                     // Use raw frame coordinates so the decode starts before gapless priming.
                     auto pcm = cacheSequentialAudio (*reader, span + playable.getStart(), *verifiedStream, version, cancelled);
                     if (pcm == nullptr && failure != nullptr)
-                        *failure = { reader->getFormatName(), "Could not prepare the MP3 audio for export." };
-                    mp3Batch->cachedFrames = span;
+                        *failure = { reader->getFormatName(), "Could not decode the selected MP3 audio." };
+                    mp3Window->cachedFrames = span;
                     return pcm;
                 }
             }
@@ -588,35 +582,41 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (stream->version() != expectedVersion)
         return { {}, sourceUnavailable };
 
-    const auto shortLoop = looping && isShortMp3Loop (file, region);
+    const auto mp3 = file.hasFileExtension ("mp3");
+    const auto shortLoop = mp3 && looping && region.getStart() >= 0 && ! region.isEmpty()
+                           && region.getLength() <= maxShortLoopFrames;
     if (cancelled != nullptr && cancelled->load())
         return {};
     if (shortLoop && loopCache != nullptr && loopCache->version == *expectedVersion && loopCache->frames.contains (region))
         return previewFromLoopCache (std::move (loopCache), region);
 
     const std::array cuts { Region { region, {}, {} } };
-    Mp3Batch batch { cuts, {}, loopContextFrames };
+    // Use the same forward decode as export. Seeking directly into standard-rate MP3s
+    // can repeat the preceding encoded frame at a cut boundary.
+    Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0 };
     AudioOpenError failure;
     auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,
-                                   shortLoop ? &batch : nullptr);
+                                   mp3 ? &decoded : nullptr);
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
 
-    if (shortLoop && canReadRegion (reader.get(), region - batch.cachedFrames.getStart()))
+    const auto cachedStart = decoded.cachedFrames.getStart();
+    const auto readerRegion = region - cachedStart;
+    if (shortLoop && canReadRegion (reader.get(), readerRegion))
     {
-        const auto window = batch.cachedFrames.isEmpty() ? padSpan (region, reader->lengthInSamples, loopContextFrames)
-                                                        : batch.cachedFrames;
+        const auto window = decoded.cachedFrames.isEmpty() ? padSpan (region, reader->lengthInSamples, loopContextFrames)
+                                                           : decoded.cachedFrames;
         const auto count = static_cast<int> (window.getLength());
         const auto channels = static_cast<int> (reader->numChannels);
         auto pcm = std::make_shared<PreviewPcmWindow> (PreviewPcmWindow { *expectedVersion, window, reader->sampleRate,
                                                                          juce::AudioBuffer<float> (channels, count) });
-        if (reader->read (pcm->samples.getArrayOfWritePointers(), channels, window.getStart() - batch.cachedFrames.getStart(), count))
+        if (reader->read (pcm->samples.getArrayOfWritePointers(), channels, window.getStart() - cachedStart, count))
             return previewFromLoopCache (std::move (pcm), region);
 
         return { {}, "Could not prepare the MP3 loop." };
     }
 
-    if (auto preview = makePreviewSource (std::move (reader), region, looping))
+    if (auto preview = makePreviewSource (std::move (reader), readerRegion, looping))
         return { std::move (preview), {} };
 
     return { {}, isAacInput (file) ? "Could not read the selected AAC region." : "Could not read the selected region." };
@@ -787,7 +787,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
         return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
 
     AudioOpenError failure;
-    Mp3Batch batch { regions };
+    Mp3ReadWindow batch { regions };
     auto reader = openTrackReader (formats, source, std::move (stream), version, cancelled, &failure, &batch);
     if (cancelled != nullptr && cancelled->load())
         return {};

@@ -127,7 +127,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     preview.onClick = [this] { togglePreview(); };
     loopPreview.onClick = [this]
     {
-        if (transport.isPlaying() || shortLoops.isPending())
+        if (transport.isPlaying() || mp3Preview.isPending())
             startPreview();
     };
     exportWav.onClick = [this] { exportAll(); };
@@ -166,7 +166,7 @@ EditorComponent::~EditorComponent()
 {
     regionList.setModel (nullptr);
     chooser.reset();
-    shortLoops.cancel();
+    mp3Preview.cancel();
     cancelFileJobs.store (true);
     fileJobs.removeAllJobs (true, -1);
 
@@ -401,8 +401,8 @@ void EditorComponent::resizeRegion (int index, FrameRange range)
         if (index == activeRegion && ! loopPreview.getToggleState())
             stopPreview();
         region->frames = range;
-        if (index == activeRegion && shortLoops.isPending() && sourceVersion && isShortMp3Loop (request.file, range))
-            shortLoops.request (request.file, *sourceVersion, range);
+        if (index == activeRegion && mp3Preview.isPending() && sourceVersion)
+            mp3Preview.request (request.file, *sourceVersion, range, loopPreview.getToggleState());
         waveform.repaint();
         regionList.repaintRow (index);
         updateSelectionInfo();
@@ -449,7 +449,7 @@ void EditorComponent::updateControls()
     playhead.setEnabled (waveform.hasPlayhead());
     preview.setEnabled (hasSelection);
     loopPreview.setEnabled (waveform.hasTrack());
-    preview.setButtonText (previewSource != nullptr || shortLoops.isPending() ? "Stop preview" : "Preview");
+    preview.setButtonText (previewSource != nullptr || mp3Preview.isPending() ? "Stop preview" : "Preview");
     filename.setEnabled (hasSelection);
     filenameSuffix.setEnabled (hasSelection);
     remove.setEnabled (hasSelection);
@@ -469,7 +469,7 @@ void EditorComponent::updateControls()
 
 void EditorComponent::togglePreview()
 {
-    if (previewSource != nullptr || shortLoops.isPending())
+    if (previewSource != nullptr || mp3Preview.isPending())
         stopPreview();
     else
         startPreview();
@@ -483,24 +483,24 @@ void EditorComponent::startPreview()
 
     const auto bounds = active->frames;
     const auto looping = loopPreview.getToggleState();
-    if (looping && sourceVersion && isShortMp3Loop (request.file, bounds))
+    if (sourceVersion && request.file.hasFileExtension ("mp3"))
     {
-        shortLoops.request (request.file, *sourceVersion, bounds);
+        mp3Preview.request (request.file, *sourceVersion, bounds, looping);
         updateControls();
         return;
     }
 
-    shortLoops.cancel();
+    mp3Preview.cancel();
     applyPreview (bounds, openVerifiedPreview (formats, request.file, sourceVersion, bounds, looping));
 }
 
-void EditorComponent::finishShortLoop (FrameRange bounds, VerifiedPreview prepared)
+void EditorComponent::finishMp3Preview (FrameRange bounds, bool looping, VerifiedPreview prepared)
 {
     const auto* active = getRegion (activeRegion);
-    if (active == nullptr || ! loopPreview.getToggleState())
+    if (active == nullptr)
         return;
 
-    if (active->frames == bounds)
+    if (active->frames == bounds && loopPreview.getToggleState() == looping)
         applyPreview (bounds, std::move (prepared));
     else
         startPreview();
@@ -556,7 +556,7 @@ void EditorComponent::applyPreview (FrameRange bounds, VerifiedPreview prepared)
 
 void EditorComponent::stopPreview()
 {
-    shortLoops.cancel();
+    mp3Preview.cancel();
     stopTimer();
     if (previewSource != nullptr)
     {
@@ -570,7 +570,7 @@ void EditorComponent::stopPreview()
 
 void EditorComponent::timerCallback()
 {
-    if (shortLoops.isPending())
+    if (mp3Preview.isPending())
     {
         if (previewSource != nullptr && transport.isPlaying())
             waveform.setPreviewFrame (currentPreviewFrame());

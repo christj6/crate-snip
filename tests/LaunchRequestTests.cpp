@@ -121,6 +121,7 @@ int runFoobarTestEndpoint (const juce::String& name, std::uint64_t cookie);
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
 int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
+int probeMp3PreviewAccuracy (const juce::String& mp3Path);
 int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations);
 int benchmarkMp3Loops (const juce::String& mp3Path, int iterations);
 
@@ -129,6 +130,16 @@ int wmain (int argc, wchar_t* argv[])
     const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
     if (command == "--foobar-test-endpoint")
         return argc == 4 ? runFoobarTestEndpoint (argv[2], static_cast<std::uint64_t> (juce::String (argv[3]).getLargeIntValue())) : 1;
+
+    if (command == "--probe-mp3-preview-accuracy")
+    {
+        if (argc != 3)
+        {
+            std::cerr << "Specify an MP3 fixture.\n";
+            return 1;
+        }
+        return probeMp3PreviewAccuracy (argv[2]);
+    }
 
     if (command == "--benchmark-mp3-loops")
     {

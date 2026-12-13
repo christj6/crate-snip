@@ -109,8 +109,6 @@ AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager&, const 
 
 struct PreviewPcmWindow;
 
-bool isShortMp3Loop (const juce::File&, FrameRange);
-
 struct VerifiedPreview
 {
     std::unique_ptr<juce::AudioFormatReaderSource> source;

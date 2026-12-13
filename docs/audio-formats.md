@@ -95,6 +95,18 @@ Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, and 7.1 
 
 Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs and checks two passes through a nonzero low-rate loop. CrateSnip counts the actual audio frames in MPEG-2 and MPEG-2.5 MP3s, including files without a Xing header, and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
 
+### MP3 preview alignment
+
+MP3 preview and export both decode continuously to keep cuts aligned at encoded frame boundaries. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
+
+Run the boundary regression with the Release test executable built and FFmpeg available.
+
+```powershell
+.\tests\Test-Mp3PreviewAccuracy.ps1
+```
+
+The test compares a one-shot preview, 4,096- and 4,097-frame loops, and their exported WAVs with a separate continuous decode. It tests the exact boundary and one sample on each side, including multiple loop passes.
+
 ### MP3 batch export benchmark
 
 Run the benchmark with the Release test executable built and FFmpeg available.

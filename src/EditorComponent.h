@@ -2,7 +2,7 @@
 
 #include "FoobarRemote.h"
 #include "LaunchRequest.h"
-#include "ShortLoopLoader.h"
+#include "Mp3PreviewLoader.h"
 #include "WaveformView.h"
 
 namespace cratesnip
@@ -42,7 +42,7 @@ private:
     void togglePreview();
     void startPreview();
     void applyPreview (FrameRange, VerifiedPreview);
-    void finishShortLoop (FrameRange, VerifiedPreview);
+    void finishMp3Preview (FrameRange, bool looping, VerifiedPreview);
     void stopPreview();
     juce::int64 currentPreviewFrame() const;
     void exportAll();
@@ -75,9 +75,9 @@ private:
     juce::AudioSourcePlayer player;
     FrameRange previewRange;
     double previewStartedAtMs = 0;
-    ShortLoopLoader shortLoops { [this] (FrameRange frames, VerifiedPreview prepared)
+    Mp3PreviewLoader mp3Preview { [this] (FrameRange frames, bool looping, VerifiedPreview prepared)
     {
-        finishShortLoop (frames, std::move (prepared));
+        finishMp3Preview (frames, looping, std::move (prepared));
     } };
 
     std::atomic_bool cancelFileJobs { false };

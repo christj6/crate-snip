@@ -1,36 +1,36 @@
-#include "ShortLoopLoader.h"
+#include "Mp3PreviewLoader.h"
 
 #include <utility>
 
 namespace cratesnip
 {
 
-ShortLoopLoader::ShortLoopLoader (Completion callback) : onReady (std::move (callback))
+Mp3PreviewLoader::Mp3PreviewLoader (Completion callback) : onReady (std::move (callback))
 {
 }
 
-ShortLoopLoader::~ShortLoopLoader()
+Mp3PreviewLoader::~Mp3PreviewLoader()
 {
     cancel();
     worker.removeAllJobs (true, -1);
     cancelPendingUpdate();
 }
 
-void ShortLoopLoader::request (const juce::File& file, const SourceVersion& version, FrameRange frames)
+void Mp3PreviewLoader::request (const juce::File& file, const SourceVersion& version, FrameRange frames, bool looping)
 {
-    desired = Request { file, version, frames };
+    desired = Request { file, version, frames, looping };
     if (running == nullptr)
         startJob();
 }
 
-void ShortLoopLoader::cancel()
+void Mp3PreviewLoader::cancel()
 {
     desired.reset();
     if (running != nullptr)
         running->cancelled.store (true);
 }
 
-void ShortLoopLoader::startJob()
+void Mp3PreviewLoader::startJob()
 {
     running = std::make_shared<Job> (*desired);
     worker.addJob ([this, job = running, saved = cache]
@@ -38,7 +38,7 @@ void ShortLoopLoader::startJob()
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
         const auto& target = job->request;
-        auto result = openVerifiedPreview (formats, target.file, target.version, target.frames, true,
+        auto result = openVerifiedPreview (formats, target.file, target.version, target.frames, target.looping,
                                            &job->cancelled, saved);
         {
             const std::lock_guard lock (completedMutex);
@@ -48,7 +48,7 @@ void ShortLoopLoader::startJob()
     });
 }
 
-void ShortLoopLoader::handleAsyncUpdate()
+void Mp3PreviewLoader::handleAsyncUpdate()
 {
     auto result = [&]
     {
@@ -69,7 +69,7 @@ void ShortLoopLoader::handleAsyncUpdate()
     }
 
     desired.reset();
-    onReady (job->request.frames, std::move (*result));
+    onReady (job->request.frames, job->request.looping, std::move (*result));
 }
 
 } // namespace cratesnip
