@@ -565,11 +565,28 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             }
 
            #if JUCE_USE_OGGVORBIS
-            if (reader->numChannels == 6 && dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
+            if (dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
             {
-                // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
-                constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
-                reader = std::make_unique<SurroundChannelReader> (std::move (reader), juce::AudioChannelSet::create5point1(), order);
+                if (reader->numChannels == 6)
+                {
+                    // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), juce::AudioChannelSet::create5point1(), order);
+                }
+                else if (reader->numChannels == 7)
+                {
+                    // Vorbis 6.1 planes are FL, FC, FR, SL, SR, BC, LFE. WAV orders FL, FR, FC, LFE, BC, SL, SR.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 6, 5, 3, 4 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x70f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
+                else if (reader->numChannels == 8)
+                {
+                    // Vorbis 7.1 planes are FL, FC, FR, SL, SR, BL, BR, LFE. WAV orders FL, FR, FC, LFE, BL, BR, SL, SR.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 7, 5, 6, 3, 4 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
             }
            #endif
 
@@ -725,8 +742,11 @@ juce::String withoutWavExtension (const juce::String& name)
 
 juce::String regionFilename (const Region& region)
 {
+    // Remove only the characters Windows forbids. JUCE's createLegalFileName also drops
+    // legal characters such as # (F#m), @, comma, and semicolon.
+    constexpr int maxStemLength = 128;
     const auto name = withoutWavExtension (stripFilenameControls (region.name).trim());
-    auto stem = juce::File::createLegalFileName (name).trim().trimCharactersAtEnd (" .");
+    auto stem = name.removeCharacters (R"(<>:"/\|?*)").substring (0, maxStemLength).trim().trimCharactersAtEnd (" .");
     if (stem.isEmpty())
         return region.suggestedFilename;
 
@@ -809,10 +829,13 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
                        .withSampleRate (section.sampleRate)
                        .withNumChannels (static_cast<int> (section.numChannels))
                        .withBitsPerSample (24);
-    if (layout.size() == static_cast<int> (section.numChannels))
+
+    // Readers without a layout of their own report JUCE's generic 7.0 or 7.1, which uses
+    // rear speakers WAV can't describe. The WAV writer then picks its own default layout.
+    juce::WavAudioFormat wav;
+    if (layout.size() == static_cast<int> (section.numChannels) && wav.isChannelLayoutSupported (layout))
         options = options.withChannelLayout (layout);
 
-    juce::WavAudioFormat wav;
     auto writer = wav.createWriterFor (output, options);
     if (writer == nullptr)
         return { {}, "Could not create a WAV with the source audio format." };
