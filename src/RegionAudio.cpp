@@ -26,6 +26,71 @@ namespace
 constexpr auto exportPathTooLong = "The export path is too long. Shorten the filename or choose a folder with a shorter path.";
 constexpr auto exportFolderTooLong = "The export folder path is too long. Choose a folder with a shorter path.";
 
+constexpr auto damagedAiff = "Could not read the AIFF audio. The source is truncated or damaged.";
+
+std::optional<juce::int64> readAiffSoundBytes (juce::InputStream& stream, const std::atomic_bool* cancelled)
+{
+    const auto fileEnd = stream.getTotalLength();
+    const auto savedPosition = stream.getPosition();
+    const juce::ScopeGuard restorePosition { [&] { stream.setPosition (savedPosition); } };
+
+    std::array<juce::uint8, 12> form {};
+    if (fileEnd < 12 || ! stream.setPosition (0) || stream.read (form.data(), 12) != 12
+        || std::memcmp (form.data(), "FORM", 4) != 0
+        || (std::memcmp (form.data() + 8, "AIFF", 4) != 0 && std::memcmp (form.data() + 8, "AIFC", 4) != 0))
+        return {};
+
+    const auto formEnd = 8 + static_cast<juce::int64> (juce::ByteOrder::bigEndianInt (form.data() + 4));
+    const auto end = juce::jmin (formEnd, fileEnd);
+    bool sawCommon = false;
+    std::optional<juce::int64> soundBytes;
+
+    for (juce::int64 position = 12; position <= end - 8;)
+    {
+        std::array<juce::uint8, 8> chunk {};
+        if ((cancelled != nullptr && cancelled->load()) || ! stream.setPosition (position)
+            || stream.read (chunk.data(), 8) != 8)
+            return {};
+
+        const auto payload = position + 8;
+        const auto size = static_cast<juce::int64> (juce::ByteOrder::bigEndianInt (chunk.data() + 4));
+        if (size > end - payload)
+            return {};
+
+        if (std::memcmp (chunk.data(), "COMM", 4) == 0)
+        {
+            if (sawCommon || size < 18 || (size > 18 && size < 22))
+                return {};
+            sawCommon = true;
+        }
+        else if (std::memcmp (chunk.data(), "FVER", 4) == 0)
+        {
+            std::array<juce::uint8, 4> version {};
+            if (size < 4 || stream.read (version.data(), 4) != 4)
+                return {};
+            const auto value = juce::ByteOrder::bigEndianInt (version.data());
+            if (value != 0 && value != 0xa2805140u)
+                return {};
+        }
+        else if (std::memcmp (chunk.data(), "SSND", 4) == 0)
+        {
+            std::array<juce::uint8, 8> soundHeader {};
+            // JUCE uses the sample format from COMM when it reaches SSND.
+            if (! sawCommon || soundBytes || size < 8 || stream.read (soundHeader.data(), 8) != 8)
+                return {};
+            const auto offset = static_cast<juce::int64> (juce::ByteOrder::bigEndianInt (soundHeader.data()));
+            if (offset > size - 8)
+                return {};
+
+            soundBytes = size - 8 - offset;
+        }
+
+        position = payload + size + (size & 1);
+    }
+
+    return soundBytes;
+}
+
 juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
 {
     // Match the AIFF reader's sample conversion, rather than the writer's advertised depths.
@@ -475,6 +540,14 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             return trimToRealAudio (openWindowsMediaReader (*format, std::move (stream), version, cancelled), gapless);
        #endif
 
+        // A truncated SSND can leave JUCE without a sound-data offset despite a valid COMM.
+        if (dynamic_cast<juce::AiffAudioFormat*> (format) != nullptr && ! readAiffSoundBytes (*stream, cancelled))
+        {
+            if (failure != nullptr)
+                *failure = { format->getFormatName(), cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff };
+            return {};
+        }
+
         std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
         if (reader != nullptr)
         {
@@ -689,6 +762,16 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
    #endif
     if (! canReadRegion (reader, region))
         return { {}, unreadableRegion };
+
+    if (reader->input != nullptr && reader->getFormatName() == juce::AiffAudioFormat().getFormatName())
+    {
+        const auto soundBytes = readAiffSoundBytes (*reader->input, cancelled);
+        const auto bytesPerFrame = static_cast<juce::int64> (reader->numChannels) * (reader->bitsPerSample / 8);
+        // Check whole frames within SSND, excluding its offset bytes and any following chunks.
+        if (! soundBytes || bytesPerFrame <= 0 || region.getEnd() > *soundBytes / bytesPerFrame)
+            return { {}, cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff };
+    }
+
     juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
 
    #if JUCE_USE_FLAC

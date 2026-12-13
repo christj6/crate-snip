@@ -52,6 +52,8 @@ CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the 
 
 The RF64 fixture was recognized as WAV, but the reader did not report a usable audio stream. WMA results use the Windows Media reader available on the test machine. FLAC export requires decodable audio through the end of each cut. A cut with missing frames reports an error and leaves no finished WAV. The regression suite tests truncated audio and genuine silence. The AIFF reader handles 8-, 16-, 24-, and 32-bit PCM. CrateSnip rejects other AIFF sample depths, including 20-bit PCM, with a message that recommends converting the file to 24-bit AIFF or WAV.
 
+AIFF export checks that each cut ends within the complete frames of the sound-data chunk. A chunk declared to extend beyond the physical end of the file is reported as truncated when the source opens.
+
 ## Timing alignment
 
 MP3 and AAC encoders add silence at the start of a file and pad the end, and record how much. foobar2000 removes it, so its playhead counts from the first real sample. CrateSnip reads the same records and trims the same amount, so the playhead marker, the waveform, previews, and exports line up with what you heard in foobar2000:

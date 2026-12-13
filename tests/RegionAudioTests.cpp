@@ -233,6 +233,148 @@ void testTruncatedFlacExport (const juce::File& folder, const std::function<void
 }
 #endif
 
+void testTruncatedAiffExport (const juce::File& folder, const std::function<void (bool, const char*)>& check)
+{
+    constexpr int frames = 24;
+    constexpr int availableFrames = 8;
+    constexpr int channels = 2;
+    constexpr int bitDepth = 24;
+    constexpr int sampleRate = 48000;
+    juce::TemporaryFile complete (".aiff"), truncated (".aiff"), shortChunk (".aiff");
+
+    juce::AiffAudioFormat aiff;
+    std::unique_ptr<juce::OutputStream> sink = complete.getFile().createOutputStream();
+    auto writer = aiff.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                 .withSampleRate (sampleRate)
+                                                 .withNumChannels (channels)
+                                                 .withBitsPerSample (bitDepth));
+    juce::AudioBuffer<float> samples (channels, frames);
+    for (int frame = 0; frame < frames; ++frame)
+    {
+        const auto sample = static_cast<float> (frame + 1) / 32.0f;
+        samples.setSample (0, frame, sample);
+        samples.setSample (1, frame, -sample);
+    }
+    if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, frames))
+    {
+        check (false, "write 24-bit stereo AIFF fixture");
+        return;
+    }
+    writer.reset();
+
+    // The writer places the sound data last. Retain one channel's sample from the next frame.
+    constexpr size_t bytesPerSample = bitDepth / 8;
+    constexpr size_t bytesToRemove = (frames - availableFrames) * channels * bytesPerSample - bytesPerSample;
+    juce::MemoryBlock data;
+    if (! complete.getFile().loadFileAsData (data) || data.getSize() <= bytesToRemove
+        || ! truncated.getFile().replaceWithData (data.getData(), data.getSize() - bytesToRemove))
+    {
+        check (false, "truncate AIFF sound data while preserving its header and a partial frame");
+        return;
+    }
+
+    // Build a second fixture whose chunk headers fit the stream, with a sound offset,
+    // an incomplete final frame, and a metadata chunk outside the sound data.
+    constexpr size_t soundChunk = 38;
+    constexpr size_t soundStart = soundChunk + 16;
+    constexpr int soundOffset = 4;
+    constexpr size_t soundBytes = availableFrames * channels * bytesPerSample + bytesPerSample;
+    constexpr auto soundChunkBytes = static_cast<int> (8 + soundOffset + soundBytes);
+    const auto* bytes = static_cast<const char*> (data.getData());
+    if (data.getSize() != soundStart + frames * channels * bytesPerSample
+        || std::memcmp (bytes + soundChunk, "SSND", 4) != 0)
+    {
+        check (false, "locate the sound data in the generated AIFF file");
+        return;
+    }
+
+    juce::MemoryOutputStream shortFile;
+    shortFile.write (bytes, soundChunk + 4);
+    shortFile.writeIntBigEndian (soundChunkBytes);
+    shortFile.writeIntBigEndian (soundOffset);
+    shortFile.writeIntBigEndian (0);
+    shortFile.writeRepeatedByte (0, soundOffset);
+    shortFile.write (bytes + soundStart, soundBytes);
+    shortFile.writeRepeatedByte (0, soundChunkBytes & 1);
+    shortFile.write ("ANNO", 4);
+    shortFile.writeIntBigEndian (8);
+    shortFile.write ("metadata", 8);
+    if (! shortFile.setPosition (4) || ! shortFile.writeIntBigEndian (static_cast<int> (shortFile.getDataSize() - 8))
+        || ! shortChunk.getFile().replaceWithData (shortFile.getData(), shortFile.getDataSize()))
+    {
+        check (false, "write AIFF fixture with short sound data and trailing metadata");
+        return;
+    }
+
+    const auto completeVersion = cratesnip::SourceFileAccess (complete.getFile()).version();
+    const auto truncatedVersion = cratesnip::SourceFileAccess (truncated.getFile()).version();
+    const auto shortChunkVersion = cratesnip::SourceFileAccess (shortChunk.getFile()).version();
+    if (! completeVersion || ! truncatedVersion || ! shortChunkVersion)
+    {
+        check (false, "capture truncated AIFF fixture versions");
+        return;
+    }
+
+    const auto preservesSamples = [&] (const cratesnip::ExportResult& result, cratesnip::FrameRange cut)
+    {
+        if (result.error.isNotEmpty())
+            return false;
+
+        const auto count = static_cast<int> (cut.getLength());
+        auto rendered = openWav (result.file);
+        juce::AudioBuffer<float> output (channels, count);
+        if (rendered == nullptr || rendered->lengthInSamples != count || rendered->numChannels != channels
+            || ! rendered->read (output.getArrayOfWritePointers(), channels, 0, count))
+            return false;
+
+        for (int channel = 0; channel < channels; ++channel)
+            for (int offset = 0; offset < count; ++offset)
+                if (! near (output.getSample (channel, offset),
+                            samples.getSample (channel, static_cast<int> (cut.getStart()) + offset)))
+                    return false;
+
+        return true;
+    };
+
+    const std::vector<cratesnip::Region> cuts {
+        { { availableFrames + 1, availableFrames + 5 }, "aiff-missing.wav", {} },
+        { { availableFrames - 2, availableFrames + 2 }, "aiff-crossing-eof.wav", {} }
+    };
+    const auto originalFileCount = folder.getNumberOfChildFiles (juce::File::findFiles);
+    const auto results = cratesnip::exportRegions (truncated.getFile(), *truncatedVersion, cuts, folder);
+    const auto reportsTruncation = [] (const cratesnip::ExportResult& result)
+    {
+        return result.file == juce::File() && result.error.containsIgnoreCase ("AIFF")
+            && result.error.containsIgnoreCase ("truncat");
+    };
+    check (results.size() == cuts.size() && reportsTruncation (results[0]),
+           "missing AIFF frames report truncation and publish no WAV");
+    check (results.size() == cuts.size() && reportsTruncation (results[1]),
+           "crossing the physical AIFF end reports truncation and publishes no WAV");
+    check (folder.getNumberOfChildFiles (juce::File::findFiles) == originalFileCount,
+           "failed AIFF cuts leave no temporary WAVs");
+
+    const cratesnip::FrameRange available { availableFrames - 4, availableFrames };
+    const auto bounded = cratesnip::exportRegions (shortChunk.getFile(), *shortChunkVersion,
+                                                    { { { availableFrames, availableFrames + 1 }, "aiff-partial-frame.wav", {} },
+                                                      { available, "aiff-available.wav", {} } }, folder);
+    check (bounded.size() == 2 && reportsTruncation (bounded[0]), "AIFF padding and metadata cannot complete a missing audio frame");
+    check (bounded.size() == 2 && preservesSamples (bounded[1], available),
+           "available audio still exports through the last complete AIFF frame");
+    check (folder.getNumberOfChildFiles (juce::File::findFiles) == originalFileCount + 1,
+           "only the valid cut from the AIFF with short sound data is published");
+
+    const auto intact = cratesnip::exportRegions (complete.getFile(), *completeVersion,
+                                                   { { cuts[1].frames, "aiff-intact.wav", {} } }, folder);
+    check (intact.size() == 1 && preservesSamples (intact.front(), cuts[1].frames),
+           "the same cut from the intact AIFF exports with the expected samples");
+
+    for (const auto& batch : { &results, &bounded, &intact })
+        for (const auto& result : *batch)
+            if (result.file != juce::File())
+                result.file.deleteFile();
+}
+
 void testAiffSampleDepth (const juce::File& folder, const std::function<void (bool, const char*)>& check)
 {
     constexpr int frames = 16;
@@ -551,6 +693,7 @@ int runRegionAudioTests()
     testTruncatedFlacExport (folder, check);
    #endif
 
+    testTruncatedAiffExport (folder, check);
     testAiffSampleDepth (folder, check);
 
     const std::vector<cratesnip::Region> cuts {
