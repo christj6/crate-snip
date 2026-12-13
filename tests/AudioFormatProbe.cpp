@@ -159,6 +159,61 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     return finish ("Pass");
 }
 
+juce::String checkLateMp3Cut (juce::AudioFormatManager& formats, const juce::File& file,
+                             juce::AudioFormatReader& reference)
+{
+    constexpr int count = 4096;
+    const auto start = reference.lengthInSamples - 2 * count;
+    const cratesnip::FrameRange cut { start, start + count };
+    const auto channels = static_cast<int> (reference.numChannels);
+    juce::AudioBuffer<float> expected (channels, count);
+    if (start <= 0 || ! reference.read (expected.getArrayOfWritePointers(), channels, start, count)
+        || expected.getMagnitude (0, 0, count) <= 0.05f)
+        return "The independent decode has no audible cut near the end.";
+
+    // FFmpeg and the application decoder can differ slightly in their synthesis.
+    // The tolerance still detects a single-frame shift in the fixture's sine wave.
+    const auto matchesReference = [&] (const juce::AudioBuffer<float>& actual)
+    {
+        constexpr float tolerance = 0.001f;
+        for (int channel = 0; channel < channels; ++channel)
+            for (int frame = 0; frame < count; ++frame)
+                if (! (std::abs (actual.getSample (channel, frame) - expected.getSample (channel, frame)) <= tolerance))
+                    return false;
+        return true;
+    };
+
+    const auto version = cratesnip::SourceFileAccess (file).version();
+    if (! version)
+        return "Could not identify the MP3 source for the late cut.";
+
+    const auto preview = cratesnip::openVerifiedPreview (formats, file, version, cut, false);
+    if (preview.source == nullptr || preview.source->getTotalLength() != count)
+        return "Could not preview the requested cut near the end. " + preview.error;
+
+    juce::AudioBuffer<float> decoded (channels, count);
+    preview.source->getNextAudioBlock ({ &decoded, 0, count });
+    if (! matchesReference (decoded))
+        return "The preview near the end differed from the independent decode.";
+
+    juce::TemporaryFile output (".wav");
+    const auto saved = cratesnip::exportRegions (file, *version, { { cut, output.getFile().getFileName(), {} } },
+                                                output.getFile().getParentDirectory());
+    if (saved.size() != 1)
+        return "The export did not return a result for the cut near the end.";
+    if (saved.front().error.isNotEmpty())
+        return "Could not export the cut near the end. " + saved.front().error;
+
+    auto wav = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (saved.front().file));
+    if (wav == nullptr || wav->lengthInSamples != count || wav->sampleRate != reference.sampleRate
+        || wav->numChannels != reference.numChannels
+        || ! wav->read (decoded.getArrayOfWritePointers(), channels, 0, count))
+        return "The exported WAV did not preserve the requested cut's format or length.";
+
+    return matchesReference (decoded) ? juce::String()
+                                      : "The exported cut near the end differed from the independent decode.";
+}
+
 juce::var probeMp3File (juce::AudioFormatManager& formats, const juce::File& file, const juce::File& referenceFile)
 {
     juce::var record (new juce::DynamicObject);
@@ -186,7 +241,11 @@ juce::var probeMp3File (juce::AudioFormatManager& formats, const juce::File& fil
                     + " frames. The independent decode had " + juce::String (reference->lengthInSamples) + " frames.");
 
     if (reader->sampleRate > 24000)
+    {
+        if (const auto error = checkLateMp3Cut (formats, file, *reference); error.isNotEmpty())
+            errors.add (error);
         return errors.isEmpty() ? finish ("Pass") : finish ("MP3 timing failed", errors.joinIntoString (" "));
+    }
 
     constexpr int loopFrames = 12288;
     constexpr int blockFrames = 512;

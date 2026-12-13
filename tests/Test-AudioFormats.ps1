@@ -117,6 +117,7 @@ elseif ($Mp3TimingOnly) {
     $cases = @(
         New-AudioFixture 'mp3-22050-tagged.mp3' 'MP3 22.05 kHz with gapless metadata' @('-c:a', 'libmp3lame', '-b:a', '64k') -Signal $taggedSignal
         New-AudioFixture 'mp3-22050-vbr-tagless.mp3' 'MP3 22.05 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal $taggedSignal
+        New-AudioFixture 'mp3-44100-vbr-tagless.mp3' 'MP3 44.1 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal 'sine=frequency=437:sample_rate=44100:duration=9'
         foreach ($rate in 22050, 8000, 48000) {
             $signal = "aevalsrc=0.4*sin(2*PI*351*t)|0.25*sin(2*PI*571*t):s=$($rate):d=4"
             $encoder = @('-c:a', 'libmp3lame', '-b:a', '64k', '-write_xing', '0', '-id3v2_version', '0')

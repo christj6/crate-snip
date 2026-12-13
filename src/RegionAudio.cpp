@@ -521,15 +521,20 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
 
        #if JUCE_USE_MP3AUDIOFORMAT
         const auto nativeMp3 = dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr;
+        std::optional<Mp3FrameCount> mp3Frames;
         if (nativeMp3)
         {
-            if (const auto firstFrame = findLowRateMp3Start (*stream))
+            if (const auto start = findMp3Start (*stream))
             {
-                if (auto reader = openLowRateMp3Reader (*format, *stream, *firstFrame, version, cancelled))
-                    return trimToRealAudio (std::move (reader), gapless);
-                continue; // Leave Windows Media available when the native decoder fails to open.
+                if (start->lowRate)
+                {
+                    if (auto reader = openLowRateMp3Reader (*format, *stream, start->offset, version, cancelled))
+                        return trimToRealAudio (std::move (reader), gapless);
+                    continue; // Leave Windows Media available when the native decoder fails to open.
+                }
+                mp3Frames = countMp3Frames (*stream, start->offset, cancelled);
             }
-            if (! stream->setPosition (0))
+            if ((cancelled != nullptr && cancelled->load()) || ! stream->setPosition (0))
                 break;
         }
        #endif
@@ -579,6 +584,9 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
            #endif
 
            #if JUCE_USE_MP3AUDIOFORMAT
+            // Without Xing/Info, JUCE estimates the length from the first frame's bitrate.
+            if (mp3Frames && reader->sampleRate == mp3Frames->sampleRate)
+                reader->lengthInSamples = mp3Frames->samples;
             if (nativeMp3 && mp3Window != nullptr)
             {
                 const auto playable = realAudioRange (*reader, gapless);

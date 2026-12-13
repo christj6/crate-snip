@@ -30,16 +30,25 @@ struct GaplessInfo
 */
 std::optional<GaplessInfo> readGaplessInfo (juce::InputStream&, const juce::File& file);
 
-struct LowRateMp3Frames
+struct Mp3Start
 {
-    juce::Range<juce::int64> bytes;
-    juce::int64 samples = 0;
+    juce::int64 offset;
+    bool lowRate;
 };
 
-/** Locates MPEG-2 or MPEG-2.5 Layer III audio and counts its complete frames. */
-std::optional<juce::int64> findLowRateMp3Start (juce::InputStream&);
-std::optional<LowRateMp3Frames> countLowRateMp3Frames (juce::InputStream&, juce::int64 firstFrame,
-                                                     const std::atomic_bool* cancelled);
+struct Mp3FrameCount
+{
+    juce::Range<juce::int64> bytes;
+    juce::int64 samples;
+    int sampleRate;
+};
+
+/** Locates the first Layer III frame and distinguishes MPEG-1 from MPEG-2/2.5. */
+std::optional<Mp3Start> findMp3Start (juce::InputStream&);
+
+/** Counts complete audio frames. MPEG-1 files with a Xing/Info header use the native reader's length. */
+std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+                                            const std::atomic_bool* cancelled);
 
 /** Gives the playable interval in the raw reader's frame coordinates. */
 juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader&, const std::optional<GaplessInfo>&);

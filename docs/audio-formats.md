@@ -95,7 +95,7 @@ Use `-VorbisSurroundOnly` to check 5.1 Ogg Vorbis separately. CrateSnip maps Vor
 
 Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, and 7.1 Opus, along with native 6.1 and 7.1 WAV controls. Each speaker has a distinct tone, and the probe compares the exported WAV's speaker mask and samples with an independent decode. For seven- and eight-channel FLAC, CrateSnip uses the standard layout or a complete speaker mask supplied by the file. [FLAC channel masks](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6.2) · [Opus channel mappings](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1.2) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
 
-Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs and checks two passes through a nonzero low-rate loop. CrateSnip counts the actual audio frames in MPEG-2 and MPEG-2.5 MP3s, including files without a Xing header, and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
+Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs, checks a standard-rate preview and export near the end of the track, and checks two passes through a nonzero low-rate loop. CrateSnip counts complete audio frames to get the duration of standard-rate MP3s without a Xing or Info header. It also counts frames in MPEG-2 and MPEG-2.5 MP3s and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
 
 ### MP3 preview alignment
 

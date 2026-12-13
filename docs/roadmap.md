@@ -2,7 +2,6 @@
 
 ## Bugs to fix
 
-- **Report the full duration of standard-rate VBR MP3s without a Xing header.** A nine-second 44.1 kHz fixture reported 66,816 frames when an independent decode produced 398,592. Compare the reported length with an independent decode of a tagless variable-bitrate MP3. [MP3 frame counting](../src/Gapless.cpp#L416)
 - **Preserve 3.0 and 5.0 Vorbis speaker order.** Test both preview and WAV export with a distinct signal in each channel and compare the speaker order and samples with an independent decode. [Vorbis channel mapping](../src/RegionAudio.cpp#L495)
 - **Preserve explicit 5.1 FLAC speaker masks.** A FLAC tagged with the side-speaker mask `0x060f` exported with a different mask. Verify the WAV mask and speaker samples for both the tagged side-speaker file and the standard layout. [FLAC layout handling](../src/RegionAudio.cpp#L694)
 

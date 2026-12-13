@@ -579,7 +579,7 @@ std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat
     static DecodeCache cache;
     return openCachedPcm (cache, version, format.getFormatName(), [&]() -> std::shared_ptr<const DecodedAudio>
     {
-        const auto frames = countLowRateMp3Frames (stream, firstFrame, cancelled);
+        const auto frames = countMp3Frames (stream, firstFrame, cancelled);
         if (! frames)
             return {};
 
