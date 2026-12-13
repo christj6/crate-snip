@@ -5,6 +5,7 @@
 #endif
 #include <windows.h>
 
+#include <charconv>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -105,6 +106,27 @@ namespace
 
         return trimmed.getDoubleValue();
     }
+
+    std::optional<FoobarControlTarget> parseFoobarTarget (const juce::String& text)
+    {
+        const auto fields = juce::StringArray::fromTokens (text, ":", {});
+        if (fields.size() != 3)
+            return {};
+
+        const auto parse = [] (const juce::String& field, auto& value)
+        {
+            const auto* begin = field.toRawUTF8();
+            const auto* end = begin + field.getNumBytesAsUTF8();
+            const auto [position, error] = std::from_chars (begin, end, value);
+            return error == std::errc() && position == end && value != 0;
+        };
+
+        FoobarControlTarget target {};
+        if (! parse (fields[0], target.window) || ! parse (fields[1], target.processId) || ! parse (fields[2], target.cookie))
+            return {};
+
+        return target;
+    }
 } // namespace
 
 juce::String LaunchRequest::suggestedFilename (unsigned chunkNumber) const
@@ -133,7 +155,7 @@ LaunchRequest LaunchRequest::parse (const juce::StringArray& args)
     {
         const auto& arg = args[i];
 
-        if (arg == "--artist" || arg == "--title" || arg == "--position")
+        if (arg == "--artist" || arg == "--title" || arg == "--position" || arg == "--foobar-target")
         {
             if (i + 1 >= args.size())
             {
@@ -150,6 +172,12 @@ LaunchRequest LaunchRequest::parse (const juce::StringArray& args)
             else if (arg == "--title")
             {
                 request.title = cleanTag (value);
+            }
+            else if (arg == "--foobar-target")
+            {
+                request.foobarTarget = parseFoobarTarget (value);
+                if (! request.foobarTarget)
+                    request.problems.add ("Couldn't read the foobar2000 playback target.");
             }
             else
             {

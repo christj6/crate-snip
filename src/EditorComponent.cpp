@@ -144,12 +144,14 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     {
         const auto error = foobar->pause();
         setStatus (error.isEmpty() ? juce::String ("Pause sent to foobar2000.") : error);
+        updateControls();
     };
     resumeFoobar.onClick = [this]
     {
         stopPreview();
         const auto error = foobar->resume();
         setStatus (error.isEmpty() ? juce::String ("Play sent to foobar2000.") : error);
+        updateControls();
     };
 
     trackTitle.setText (request.title.isNotEmpty() ? request.title : request.file.getFileNameWithoutExtension(),
@@ -222,7 +224,8 @@ void EditorComponent::requestClose (std::function<void()> close)
 void EditorComponent::startLoading()
 {
     fileJobs.addJob ([safe = juce::Component::SafePointer<EditorComponent> (this),
-                      file = request.file, settingsFile = exportSettingsFile, cancelled = &cancelFileJobs]
+                      file = request.file, foobarTarget = request.foobarTarget,
+                      settingsFile = exportSettingsFile, cancelled = &cancelFileJobs]
     {
         StartupData data;
         data.openTrack (file, cancelled);
@@ -234,7 +237,7 @@ void EditorComponent::startLoading()
         if (cancelled->load())
             return;
 
-        data.foobar = std::make_unique<FoobarRemote>();
+        data.foobar = std::make_unique<FoobarRemote> (foobarTarget);
         juce::MessageManager::callAsync ([safe, data = std::move (data)] () mutable
         {
             if (safe != nullptr)
@@ -453,9 +456,12 @@ void EditorComponent::updateControls()
     retryFailed.setEnabled (retryBatch.has_value() && ! choosing && ! exporting);
     if (retryBatch)
         retryFailed.setTooltip ("Retry with the original filenames in " + retryBatch->folder.getFullPathName());
-    const auto hasFoobar = foobar != nullptr && foobar->getExecutable() != juce::File();
+    const auto hasFoobar = foobar != nullptr && foobar->isAvailable();
     pauseFoobar.setEnabled (hasFoobar);
     resumeFoobar.setEnabled (hasFoobar);
+    const auto playbackTooltip = hasFoobar ? "" : "Open the track with Cut samples… in foobar2000 to control playback.";
+    pauseFoobar.setTooltip (playbackTooltip);
+    resumeFoobar.setTooltip (playbackTooltip);
 }
 
 void EditorComponent::togglePreview()

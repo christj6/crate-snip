@@ -1,48 +1,52 @@
 #include "FoobarRemote.h"
 
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <iterator>
+#include <string_view>
+
 namespace cratesnip
 {
 
-namespace
-{
-    juce::File findFoobar()
-    {
-        // The installer registers foobar2000.exe under App Paths; a portable copy won't be.
-        const auto registered = juce::WindowsRegistry::getValue (
-            "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\foobar2000.exe\\");
-
-        if (registered.isNotEmpty())
-        {
-            const juce::File file (registered.unquoted());
-
-            if (file.existsAsFile())
-                return file;
-        }
-
-        const auto fallback = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory)
-                                  .getChildFile ("foobar2000")
-                                  .getChildFile ("foobar2000.exe");
-
-        return fallback.existsAsFile() ? fallback : juce::File();
-    }
-} // namespace
-
-FoobarRemote::FoobarRemote()
-    : executable (findFoobar())
+FoobarRemote::FoobarRemote (std::optional<FoobarControlTarget> origin)
+    : target (origin)
 {
 }
 
-juce::String FoobarRemote::pause()  { return send ("/pause"); }
-juce::String FoobarRemote::resume() { return send ("/play"); }
-
-juce::String FoobarRemote::send (const juce::String& command)
+bool FoobarRemote::isAvailable() const
 {
-    if (executable == juce::File())
-        return "foobar2000.exe wasn't found";
+    if (! target)
+        return false;
 
-    // No pipes: nothing reads foobar2000's output, so it mustn't wait on a full one.
-    if (! process.start (juce::StringArray { executable.getFullPathName(), command }, 0))
-        return "Couldn't start " + executable.getFullPathName();
+    const auto window = reinterpret_cast<HWND> (target->window);
+    DWORD processId = 0;
+    if (window == nullptr || window == HWND_BROADCAST
+        || GetWindowThreadProcessId (window, &processId) == 0 || processId != target->processId)
+        return false;
+
+    wchar_t windowClass[64] {};
+    const auto length = GetClassNameW (window, windowClass, static_cast<int> (std::size (windowClass)));
+    return std::wstring_view (windowClass, static_cast<size_t> (length)) == foobarControlWindowClass;
+}
+
+juce::String FoobarRemote::pause()  { return send (FoobarPlaybackCommand::pause); }
+juce::String FoobarRemote::resume() { return send (FoobarPlaybackCommand::resume); }
+
+juce::String FoobarRemote::send (FoobarPlaybackCommand command) const
+{
+    if (! isAvailable())
+        return "The foobar2000 instance that opened this editor is unavailable. Reopen the track from foobar2000.";
+
+    FoobarPlaybackRequest request { target->cookie, command };
+    COPYDATASTRUCT message { foobarControlMessageTag, sizeof (request), &request };
+    DWORD_PTR acknowledged = FALSE;
+    if (SendMessageTimeoutW (reinterpret_cast<HWND> (target->window), WM_COPYDATA, 0,
+                             reinterpret_cast<LPARAM> (&message), SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                             500, &acknowledged) == 0 || acknowledged != TRUE)
+        return "The foobar2000 instance did not acknowledge the playback command.";
 
     return {};
 }

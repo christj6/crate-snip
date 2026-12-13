@@ -2,8 +2,11 @@
 #include <foobar2000/shared/shared.h>
 #include <pfc/string-conv-lite.h>
 
+#include "../src/FoobarControl.h"
+
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -15,6 +18,86 @@ VALIDATE_COMPONENT_FILENAME ("foo_cratesnip.dll");
 namespace
 {
 const GUID launchCommandId = { 0x57d36515, 0x51f3, 0x4ae8, { 0xb2, 0x06, 0x14, 0x5b, 0x5f, 0xa6, 0xe4, 0xc1 } };
+
+using namespace cratesnip;
+
+HWND playbackWindow = nullptr;
+std::uint64_t playbackCookie = 0;
+
+LRESULT CALLBACK handlePlaybackCommand (HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message != WM_COPYDATA)
+        return DefWindowProcW (window, message, wParam, lParam);
+
+    const auto* data = reinterpret_cast<const COPYDATASTRUCT*> (lParam);
+    if (data == nullptr || data->dwData != foobarControlMessageTag || data->cbData != sizeof (FoobarPlaybackRequest)
+        || data->lpData == nullptr || ! core_api::are_services_available() || core_api::is_shutting_down())
+        return FALSE;
+
+    FoobarPlaybackRequest request {};
+    std::memcpy (&request, data->lpData, sizeof (request));
+    if (request.cookie != playbackCookie)
+        return FALSE;
+
+    try
+    {
+        switch (request.command)
+        {
+            case FoobarPlaybackCommand::pause:
+                playback_control::get()->pause (true);
+                return TRUE;
+            case FoobarPlaybackCommand::resume:
+                playback_control::get()->play_or_unpause();
+                return TRUE;
+        }
+    }
+    catch (...)
+    {
+        // Do not let an SDK exception cross the Win32 window procedure.
+        return FALSE;
+    }
+
+    return FALSE;
+}
+
+HWND playbackEndpoint()
+{
+    if (playbackWindow != nullptr)
+        return playbackWindow;
+
+    GUID id {};
+    if (FAILED (CoCreateGuid (&id)))
+        return nullptr;
+
+    playbackCookie = (static_cast<std::uint64_t> (id.Data1) << 32)
+                   | (static_cast<std::uint64_t> (id.Data2) << 16) | id.Data3;
+
+    WNDCLASSW windowClass {};
+    windowClass.lpfnWndProc = handlePlaybackCommand;
+    windowClass.hInstance = core_api::get_my_instance();
+    windowClass.lpszClassName = foobarControlWindowClass;
+    if (RegisterClassW (&windowClass) == 0)
+        return nullptr;
+
+    playbackWindow = CreateWindowExW (0, foobarControlWindowClass, L"", 0, 0, 0, 0, 0,
+                                      HWND_MESSAGE, nullptr, windowClass.hInstance, nullptr);
+    if (playbackWindow == nullptr)
+        UnregisterClassW (foobarControlWindowClass, windowClass.hInstance);
+
+    return playbackWindow;
+}
+
+void closePlaybackEndpoint()
+{
+    if (playbackWindow != nullptr)
+    {
+        DestroyWindow (playbackWindow);
+        playbackWindow = nullptr;
+        UnregisterClassW (foobarControlWindowClass, core_api::get_my_instance());
+    }
+}
+
+FB2K_RUN_ON_QUIT (closePlaybackEndpoint);
 
 void appendArgument (std::wstring& command, std::wstring_view argument)
 {
@@ -102,6 +185,14 @@ void openTrack (metadb_handle_list_cref selection)
     {
         appendArgument (command, L"--position");
         appendArgument (command, position);
+    }
+
+    if (const auto window = playbackEndpoint())
+    {
+        const auto target = std::to_wstring (reinterpret_cast<std::uintptr_t> (window)) + L":"
+                          + std::to_wstring (GetCurrentProcessId()) + L":" + std::to_wstring (playbackCookie);
+        appendArgument (command, L"--foobar-target");
+        appendArgument (command, target);
     }
 
     STARTUPINFOW startup{};

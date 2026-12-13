@@ -21,7 +21,7 @@ If some cuts fail because of a temporary problem, such as a disconnected drive, 
 
 ## Implementation
 
-CrateSnip is a standalone JUCE app with a small native foobar2000 launcher. The launcher reads the selected track and passes the playhead when that track is playing. Preview and export share the same sample-frame boundaries. Keeping the audio reader separate from the editor leaves room to use foobar2000’s decoders later. [foobar2000 SDK](https://www.foobar2000.org/SDK) · [JUCE](https://juce.com/)
+CrateSnip is a standalone JUCE app with a small native foobar2000 launcher. The launcher reads the selected track and passes the playhead when that track is playing. Pause and Resume talk directly to the foobar2000 instance that opened the editor, including portable copies. Both controls require the native launcher. Preview and export share the same sample-frame boundaries. Keeping the audio reader separate from the editor leaves room to use foobar2000’s decoders later. [foobar2000 SDK](https://www.foobar2000.org/SDK) · [JUCE](https://juce.com/)
 
 Preview uses the default stereo output. Each track window keeps its own regions until it closes. CrateSnip asks before discarding markers or cancelling an active export when you close the window.
 
@@ -34,7 +34,7 @@ git submodule update --init
 .\build.cmd
 ```
 
-`build.cmd` configures `build\` on first use and builds Debug and Release. The app is `build\CrateSnip_artefacts\Release\CrateSnip.exe`. If the foobar2000 component is installed, `build.cmd` also copies the new Release app over the component's copy, so foobar2000 runs it from the next **Cut samples…** without reinstalling. Close any CrateSnip windows first; the copy fails while one is open. Changes to the launcher itself (`launcher\`) still need the component rebuilt and reinstalled.
+`build.cmd` configures `build\` on first use and builds Debug and Release. The app is `build\CrateSnip_artefacts\Release\CrateSnip.exe`. If the foobar2000 component is installed, `build.cmd` also copies the new Release app over the component's copy, so foobar2000 runs it from the next **Cut samples…** without reinstalling. Close any CrateSnip windows first; the copy fails while one is open. Changes to the launcher itself (`launcher\`) still need the component rebuilt and reinstalled. Reinstall the component to update how Pause and Resume connect to foobar2000.
 
 To build and run the tests from the repository root in PowerShell, run these commands in order.
 

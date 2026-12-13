@@ -24,6 +24,7 @@ target_sources(CrateSnip
         src/WindowsAudio.h
         src/FlacExport.cpp
         src/FlacExport.h
+        src/FoobarControl.h
         src/FoobarRemote.cpp
         src/FoobarRemote.h
         src/EditorComponent.cpp
@@ -70,6 +71,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
             tests/EditorComponentTests.cpp
+            tests/FoobarRemoteTests.cpp
             tests/GaplessTests.cpp
             tests/LaunchRequestTests.cpp
             tests/RegionAudioTests.cpp

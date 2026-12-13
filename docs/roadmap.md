@@ -1,11 +1,5 @@
 # CrateSnip roadmap
 
-## Bugs to fix
-
-### Found in the code
-
-- **Send Pause and Resume to the foobar2000 that opened the editor.** The lookup favors a registered or default installation, so a portable player can have disabled controls or another installation can receive the commands. Test a portable-only setup and one where both copies are present. [Player lookup](../src/FoobarRemote.cpp#L8)
-
 ## Performance issues
 
 - **Avoid repeated expensive seeks in MP3 batch exports.** Ten 100 ms cuts took 0.18–0.21 seconds near the start of a three-minute MP3 and 6.92–9.88 seconds near the end. Benchmark both positions and verify that overlapping and out-of-order cuts still match a continuous decode. [Batch export](../src/RegionAudio.cpp#L468)

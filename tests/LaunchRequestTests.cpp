@@ -28,6 +28,21 @@ void testFullRequest()
     check (r.suggestedFilename (1) == "can-vitaminC-chunk1.wav", "full: suggested filename");
 }
 
+void testFoobarTarget()
+{
+    const auto request = LaunchRequest::parse ({ "C:\\x.wav", "--foobar-target", "131080:1536:16234567891234567890" });
+    check (request.foobarTarget && request.foobarTarget->window == 131080 && request.foobarTarget->processId == 1536
+           && request.foobarTarget->cookie == 16234567891234567890ULL && request.problems.isEmpty(),
+           "launcher playback target preserves the window, PID, and unsigned cookie");
+
+    for (const char* value : { "0:1536:42", "131080:0:42", "131080:1536:0", "131080:-1:42", "131080:4294967296:42",
+                              "131080:1536:18446744073709551616", "131080:1536:42x", "131080::42", "1:2:3:4" })
+    {
+        const auto invalid = LaunchRequest::parse ({ "C:\\x.wav", "--foobar-target", value });
+        check (! invalid.foobarTarget && invalid.problems.size() == 1, "invalid launcher playback target is rejected");
+    }
+}
+
 void testMissingTagsFallBackToFileName()
 {
     const auto r = LaunchRequest::parse ({ "C:\\Music\\Track 07.mp3", "--artist", "?", "--title", "" });
@@ -100,6 +115,8 @@ int runWaveformViewTests();
 int runAacAudioTests();
 int runGaplessTests();
 int runEditorComponentTests();
+int runFoobarRemoteTests();
+int runFoobarTestEndpoint (const juce::String& name, std::uint64_t cookie);
 
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
@@ -108,6 +125,9 @@ int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePa
 int wmain (int argc, wchar_t* argv[])
 {
     const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
+    if (command == "--foobar-test-endpoint")
+        return argc == 4 ? runFoobarTestEndpoint (argv[2], static_cast<std::uint64_t> (juce::String (argv[3]).getLargeIntValue())) : 1;
+
     if (command == "--probe-format-reference" || command == "--probe-mp3-timing")
     {
         if (argc != 4)
@@ -129,6 +149,7 @@ int wmain (int argc, wchar_t* argv[])
     }
 
     testFullRequest();
+    testFoobarTarget();
     testMissingTagsFallBackToFileName();
     testPositionThatIsNotANumber();
     testIllegalFileNameCharacters();
@@ -139,6 +160,7 @@ int wmain (int argc, wchar_t* argv[])
     failures += runAacAudioTests();
     failures += runGaplessTests();
     failures += runEditorComponentTests();
+    failures += runFoobarRemoteTests();
 
     std::cout << (failures == 0 ? "All CrateSnip tests passed\n" : "CrateSnip tests FAILED\n");
     return failures == 0 ? 0 : 1;
