@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cwchar>
 #include <limits>
+#include <span>
 #include <string>
 
 namespace cratesnip
@@ -277,16 +278,90 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
     return preview;
 }
 
+struct PreviewPcmWindow
+{
+    SourceVersion version;
+    FrameRange frames;
+    double rate;
+    juce::AudioBuffer<float> samples;
+};
+
+namespace
+{
+
+constexpr juce::int64 maxShortLoopFrames = 4096;
+constexpr juce::int64 loopContextFrames = 8192;
+
+class LoopPcmReader final : public juce::AudioFormatReader
+{
+public:
+    LoopPcmReader (std::shared_ptr<const PreviewPcmWindow> window, FrameRange region)
+        : AudioFormatReader (nullptr, "MP3 file"), pcm (std::move (window)),
+          firstFrame (static_cast<int> (region.getStart() - pcm->frames.getStart()))
+    {
+        sampleRate = pcm->rate;
+        numChannels = static_cast<unsigned> (pcm->samples.getNumChannels());
+        lengthInSamples = region.getLength();
+        bitsPerSample = 32;
+        usesFloatingPointData = true;
+    }
+
+    bool readSamples (int* const* dest, int channels, int offset, juce::int64 start, int count) override
+    {
+        clearSamplesBeyondAvailableLength (dest, channels, offset, start, count, lengthInSamples);
+        if (count <= 0)
+            return true;
+
+        for (int channel = 0; channel < channels; ++channel)
+            if (dest[channel] != nullptr)
+                juce::FloatVectorOperations::copy (reinterpret_cast<float*> (dest[channel]) + offset,
+                                                   pcm->samples.getReadPointer (channel, firstFrame + static_cast<int> (start)), count);
+        return true;
+    }
+
+private:
+    const std::shared_ptr<const PreviewPcmWindow> pcm;
+    const int firstFrame;
+};
+
+VerifiedPreview previewFromLoopCache (std::shared_ptr<const PreviewPcmWindow> cache, FrameRange region)
+{
+    auto reader = std::make_unique<LoopPcmReader> (cache, region);
+    auto preview = std::make_unique<juce::AudioFormatReaderSource> (reader.get(), true);
+    reader.release();
+    preview->setLooping (true);
+    return { std::move (preview), {}, std::move (cache) };
+}
+
+FrameRange padSpan (FrameRange span, juce::int64 length, juce::int64 padding)
+{
+    return { span.getStart() - juce::jmin (padding, span.getStart()),
+             span.getEnd() + juce::jmin (padding, length - span.getEnd()) };
+}
+
+} // namespace
+
+bool isShortMp3Loop (const juce::File& file, FrameRange region)
+{
+    return region.getStart() >= 0 && ! region.isEmpty() && region.getLength() <= maxShortLoopFrames
+           && file.hasFileExtension ("mp3");
+}
+
 BufferedPreview::BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource> source, juce::TimeSliceThread& readAhead)
     : BufferingAudioSource (source.get(), readAhead, true, 32768),
-      readerRate (source->getAudioFormatReader()->sampleRate)
+      readerRate (source->getAudioFormatReader()->sampleRate),
+      memoryLoop (dynamic_cast<LoopPcmReader*> (source->getAudioFormatReader()) != nullptr ? source.get() : nullptr)
 {
     source.release(); // The buffering source owns the reader source.
 }
 
 void BufferedPreview::attachTo (juce::AudioTransportSource& transport)
 {
-    transport.setSource (this, 0, nullptr, readerRate);
+    // The PCM loop can fill a playback block without disk I/O or buffering.
+    juce::PositionableAudioSource* input = this;
+    if (memoryLoop != nullptr)
+        input = memoryLoop;
+    transport.setSource (input, 0, nullptr, readerRate);
 }
 
 juce::int64 BufferedPreview::getTotalLength() const
@@ -348,12 +423,13 @@ private:
 
 struct Mp3Batch
 {
-    const std::vector<Region>& cuts;
+    std::span<const Region> cuts;
     FrameRange cachedFrames {};
+    juce::int64 padding = 0;
 };
 
 #if JUCE_USE_MP3AUDIOFORMAT
-FrameRange requestedSpan (const std::vector<Region>& cuts, juce::int64 length)
+FrameRange requestedSpan (std::span<const Region> cuts, juce::int64 length)
 {
     const FrameRange available { 0, length };
     FrameRange span;
@@ -439,9 +515,10 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             if (nativeMp3 && mp3Batch != nullptr)
             {
                 const auto playable = realAudioRange (*reader, gapless);
-                const auto span = requestedSpan (mp3Batch->cuts, playable.getLength());
-                if (! span.isEmpty())
+                const auto requested = requestedSpan (mp3Batch->cuts, playable.getLength());
+                if (! requested.isEmpty())
                 {
+                    const auto span = padSpan (requested, playable.getLength(), mp3Batch->padding);
                     // Use raw frame coordinates so the decode starts before gapless priming.
                     auto pcm = cacheSequentialAudio (*reader, span + playable.getStart(), *verifiedStream, version, cancelled);
                     if (pcm == nullptr && failure != nullptr)
@@ -501,8 +578,8 @@ AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats
 }
 
 VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const juce::File& file,
-                                     const std::optional<SourceVersion>& expectedVersion,
-                                     FrameRange region, bool looping)
+                                     const std::optional<SourceVersion>& expectedVersion, FrameRange region, bool looping,
+                                     const std::atomic_bool* cancelled, std::shared_ptr<const PreviewPcmWindow> loopCache)
 {
     if (! expectedVersion)
         return { {}, sourceUnavailable };
@@ -511,10 +588,33 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (stream->version() != expectedVersion)
         return { {}, sourceUnavailable };
 
+    const auto shortLoop = looping && isShortMp3Loop (file, region);
+    if (cancelled != nullptr && cancelled->load())
+        return {};
+    if (shortLoop && loopCache != nullptr && loopCache->version == *expectedVersion && loopCache->frames.contains (region))
+        return previewFromLoopCache (std::move (loopCache), region);
+
+    const std::array cuts { Region { region, {}, {} } };
+    Mp3Batch batch { cuts, {}, loopContextFrames };
     AudioOpenError failure;
-    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, nullptr, &failure);
+    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,
+                                   shortLoop ? &batch : nullptr);
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
+
+    if (shortLoop && canReadRegion (reader.get(), region - batch.cachedFrames.getStart()))
+    {
+        const auto window = batch.cachedFrames.isEmpty() ? padSpan (region, reader->lengthInSamples, loopContextFrames)
+                                                        : batch.cachedFrames;
+        const auto count = static_cast<int> (window.getLength());
+        const auto channels = static_cast<int> (reader->numChannels);
+        auto pcm = std::make_shared<PreviewPcmWindow> (PreviewPcmWindow { *expectedVersion, window, reader->sampleRate,
+                                                                         juce::AudioBuffer<float> (channels, count) });
+        if (reader->read (pcm->samples.getArrayOfWritePointers(), channels, window.getStart() - batch.cachedFrames.getStart(), count))
+            return previewFromLoopCache (std::move (pcm), region);
+
+        return { {}, "Could not prepare the MP3 loop." };
+    }
 
     if (auto preview = makePreviewSource (std::move (reader), region, looping))
         return { std::move (preview), {} };

@@ -1,9 +1,5 @@
 # CrateSnip roadmap
 
-## Performance issues
-
-- **Keep the editor responsive when adjusting very short MP3 loops.** Preparing a one-frame loop blocked the editor thread for 1.84–3.21 seconds in the test. Benchmark transport setup for short loops and verify that playback follows the latest drag and repeats the selected samples. [Preview setup](../src/EditorComponent.cpp#L493)
-
 ## Current limitations
 
 - **Closing the editor discards the cuts.** The close prompt protects against an accidental click, but there is no way to resume editing a track tomorrow. Let users save and reopen cut names and exact start and end frames. Check that the source audio still matches before restoring the cuts.

@@ -113,6 +113,28 @@ The script generates a three-minute stereo MP3 at 44.1 kHz and 192 kbps. Use `-M
 
 All 590,940 samples checked per build matched the continuous decode exactly. CrateSnip decodes standard-rate MP3s forward once per batch and keeps temporary PCM from the first requested start through the last requested end. It writes cuts in the requested order.
 
+### Short MP3 loop preview benchmark
+
+Generate a four-second MP3 and run the Release test executable from the repo root.
+
+```powershell
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('CrateSnip-loop-' + [guid]::NewGuid() + '.mp3')
+$signal = 'aevalsrc=0.5*sin(2*PI*(347*t+0.8*t*t))|0.4*sin(2*PI*(449*t+0.5*t*t)):s=44100:d=4'
+ffmpeg.exe -hide_banner -loglevel error -f lavfi -i $signal -c:a libmp3lame -b:a 192k $fixture
+.\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe --benchmark-mp3-loops $fixture 3
+```
+
+The benchmark starts each loop at frame 93,000 and reports the time to prepare and attach it, plus the time to attach it to a 44.1 kHz transport using 512-frame blocks. These are medians of three runs on the same MP3. The baseline used commit `79e34b3` with the benchmark probe.
+
+| Loop size | Total setup before | Total setup after | Attachment before | Attachment after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 frame | 1,834.84 ms | 9.16 ms | 1,834.29 ms | 0.02 ms |
+| 8 frames | 218.35 ms | 9.23 ms | 217.94 ms | 0.01 ms |
+| 32 frames | 64.96 ms | 8.19 ms | 64.55 ms | 0.02 ms |
+| 512 frames | 16.95 ms | 8.18 ms | 16.55 ms | 0.01 ms |
+
+The editor prepares MP3 loops of up to 4,096 frames on a worker and retains a nearby PCM window for subsequent edits. The benchmark compares 49,152 rendered samples with a continuous decode and checks that the worker applies the latest bounds after cancellation and rapid edits.
+
 ### Checking a specific file
 
 To check a specific file, pass its path directly to the test executable.

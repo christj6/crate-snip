@@ -36,6 +36,8 @@ target_sources(CrateSnip
         src/Main.cpp
         src/RegionAudio.cpp
         src/RegionAudio.h
+        src/ShortLoopLoader.cpp
+        src/ShortLoopLoader.h
         src/WaveformView.cpp
         src/WaveformView.h)
 
@@ -67,6 +69,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             src/Gapless.cpp
             src/LaunchRequest.cpp
             src/RegionAudio.cpp
+            src/ShortLoopLoader.cpp
             src/WaveformView.cpp
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp

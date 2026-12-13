@@ -122,12 +122,23 @@ int probeAudioFormats (const juce::StringArray& files, const juce::String& refer
 int probeOnsets (const juce::StringArray& files);
 int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
 int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations);
+int benchmarkMp3Loops (const juce::String& mp3Path, int iterations);
 
 int wmain (int argc, wchar_t* argv[])
 {
     const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
     if (command == "--foobar-test-endpoint")
         return argc == 4 ? runFoobarTestEndpoint (argv[2], static_cast<std::uint64_t> (juce::String (argv[3]).getLargeIntValue())) : 1;
+
+    if (command == "--benchmark-mp3-loops")
+    {
+        if (argc != 4)
+        {
+            std::cerr << "Specify an MP3 and an iteration count.\n";
+            return 1;
+        }
+        return benchmarkMp3Loops (argv[2], juce::String (argv[3]).getIntValue());
+    }
 
     if (command == "--benchmark-mp3-batch")
     {

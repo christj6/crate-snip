@@ -40,6 +40,7 @@ public:
 
 private:
     const double readerRate;
+    juce::AudioFormatReaderSource* const memoryLoop;
 };
 
 struct Region
@@ -106,14 +107,21 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager&, const juce::File&,
                                         const juce::AudioFormatReader* unusableReader = nullptr);
 
+struct PreviewPcmWindow;
+
+bool isShortMp3Loop (const juce::File&, FrameRange);
+
 struct VerifiedPreview
 {
     std::unique_ptr<juce::AudioFormatReaderSource> source;
     juce::String error;
+    std::shared_ptr<const PreviewPcmWindow> loopCache {};
 };
 
 VerifiedPreview openVerifiedPreview (juce::AudioFormatManager&, const juce::File&,
-                                     const std::optional<SourceVersion>& expectedVersion, FrameRange, bool looping);
+                                     const std::optional<SourceVersion>& expectedVersion, FrameRange, bool looping,
+                                     const std::atomic_bool* cancelled = nullptr,
+                                     std::shared_ptr<const PreviewPcmWindow> loopCache = {});
 
 struct ExportResult
 {
