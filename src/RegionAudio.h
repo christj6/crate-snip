@@ -6,6 +6,8 @@
 #include <optional>
 #include <vector>
 
+namespace juce { class AudioTransportSource; }
+
 namespace cratesnip
 {
 
@@ -27,6 +29,18 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
 
 std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_ptr<juce::AudioFormatReader>,
                                                                   FrameRange, bool looping);
+
+class BufferedPreview final : public juce::BufferingAudioSource
+{
+public:
+    BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource>, juce::TimeSliceThread&);
+    void attachTo (juce::AudioTransportSource&);
+    double getSampleRate() const { return readerRate; }
+    juce::int64 getTotalLength() const override;
+
+private:
+    const double readerRate;
+};
 
 struct Region
 {

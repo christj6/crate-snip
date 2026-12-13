@@ -4,8 +4,6 @@
 
 ### Reproduced on Windows
 
-- **Play the last marked sample in one-shot previews.** With a 48 kHz source and output and 512-frame audio blocks, cuts of 513–515 frames lost an impulse on the final frame. Render two blocks through the preview transport and check that the final marked frame is heard. [Preview transport](../src/EditorComponent.cpp#L493)
-
 - **Keep filename undo tied to the selected region.** When two regions both display `kick`, switching between them can carry over the previous region's undo history. Rename two cuts to the same text, switch regions, invoke Undo, and verify each cut's name. Cover deletion that changes the cut at the selected row. [Region selection](../src/EditorComponent.cpp#L360)
 
 ### Found in the code

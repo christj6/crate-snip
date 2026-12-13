@@ -1,5 +1,7 @@
 #include "RegionAudio.h"
 
+#include <juce_audio_devices/juce_audio_devices.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -7,6 +9,7 @@
 #include <cwchar>
 #include <functional>
 #include <iostream>
+#include <string>
 
 namespace
 {
@@ -40,6 +43,90 @@ private:
 bool near (float actual, float expected)
 {
     return std::abs (actual - expected) < 0.000001f;
+}
+
+void testOneShotPreviewTail (const std::function<void (bool, const char*)>& check)
+{
+    constexpr int blockSize = 512;
+    constexpr double sourceRate = 48000;
+    constexpr int cutStart = 7;
+    constexpr std::array impulses { 0.5f, 0.625f, 0.75f };
+
+    juce::TemporaryFile file (".wav");
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> sink = file.getFile().createOutputStream();
+    auto writer = wav.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                .withSampleRate (sourceRate)
+                                                .withNumChannels (2)
+                                                .withBitsPerSample (24));
+    juce::AudioBuffer<float> samples (2, cutStart + blockSize + 4);
+    samples.clear();
+    for (int offset = 0; offset < static_cast<int> (impulses.size()); ++offset)
+    {
+        samples.setSample (0, cutStart + blockSize + offset, impulses[static_cast<size_t> (offset)]);
+        samples.setSample (1, cutStart + blockSize + offset, -impulses[static_cast<size_t> (offset)]);
+    }
+    samples.setSample (0, cutStart + blockSize + 3, 0.875f);
+    if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, samples.getNumSamples()))
+    {
+        check (false, "write the one-shot preview fixture");
+        return;
+    }
+    writer.reset();
+
+    juce::TimeSliceThread readAhead ("One-shot preview test");
+    if (! readAhead.startThread())
+    {
+        check (false, "start the one-shot preview reader thread");
+        return;
+    }
+
+    struct Playback
+    {
+        int length;
+        double rate;
+        int blocksBeforeEnd;
+    };
+    constexpr std::array cases { Playback { 513, sourceRate, 1 }, Playback { 514, sourceRate, 1 },
+                                 Playback { 515, sourceRate, 1 }, Playback { 515, 96000, 2 } };
+    for (auto [length, outputRate, blocksBeforeEnd] : cases)
+    {
+        auto input = cratesnip::makePreviewSource (openWav (file.getFile()), { cutStart, cutStart + length }, false);
+        if (input == nullptr)
+        {
+            check (false, "open a one-shot preview across the block boundary");
+            continue;
+        }
+
+        cratesnip::BufferedPreview preview (std::move (input), readAhead);
+        juce::AudioTransportSource transport;
+        transport.prepareToPlay (blockSize, outputRate);
+        preview.attachTo (transport);
+        transport.start();
+
+        const auto lastBlockStart = blocksBeforeEnd * blockSize;
+        juce::AudioBuffer<float> output (2, lastBlockStart + blockSize);
+        for (int offset = 0; offset < lastBlockStart; offset += blockSize)
+            transport.getNextAudioBlock ({ &output, offset, blockSize });
+        check (transport.isPlaying(), "one-shot transport remains playing before the last marked frame");
+        transport.getNextAudioBlock ({ &output, lastBlockStart, blockSize });
+
+        if (outputRate == sourceRate)
+        {
+            const auto impulse = impulses[static_cast<size_t> (length - blockSize - 1)];
+            check (near (output.getSample (0, length - 1), impulse)
+                   && near (output.getSample (1, length - 1), -impulse),
+                   ("one-shot preview plays the last marked sample of a " + std::to_string (length) + "-frame cut").c_str());
+            check (output.getMagnitude (length, output.getNumSamples() - length) == 0.0f,
+                   "one-shot preview is silent after the last marked frame");
+        }
+        else
+        {
+            check (output.getMagnitude (lastBlockStart, blockSize) > 0.1f,
+                   "one-shot preview plays the final block when converting 48 kHz to 96 kHz");
+        }
+        check (! transport.isPlaying(), "one-shot preview stops after rendering the final block");
+    }
 }
 
 #if JUCE_USE_FLAC
@@ -262,6 +349,8 @@ int runRegionAudioTests()
             std::cout << "FAIL: " << description << "\n";
         }
     };
+
+    testOneShotPreviewTail (check);
 
     juce::TemporaryFile source (".wav");
     juce::WavAudioFormat wav;

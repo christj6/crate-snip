@@ -3,6 +3,8 @@
 #include "FlacExport.h"
 #include "Gapless.h"
 
+#include <juce_audio_devices/juce_audio_devices.h>
+
 #ifndef NOMINMAX
  #define NOMINMAX
 #endif
@@ -11,6 +13,7 @@
 #include <array>
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <string>
 
 namespace cratesnip
@@ -267,6 +270,30 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
     section.release();
     preview->setLooping (looping);
     return preview;
+}
+
+BufferedPreview::BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource> source, juce::TimeSliceThread& readAhead)
+    : BufferingAudioSource (source.get(), readAhead, true, 32768),
+      readerRate (source->getAudioFormatReader()->sampleRate)
+{
+    source.release(); // The buffering source owns the reader source.
+}
+
+void BufferedPreview::attachTo (juce::AudioTransportSource& transport)
+{
+    transport.setSource (this, 0, nullptr, readerRate);
+}
+
+juce::int64 BufferedPreview::getTotalLength() const
+{
+    const auto length = BufferingAudioSource::getTotalLength();
+    if (isLooping())
+        return length;
+
+    // JUCE checks the input cursor for EOF. Its resampler reads up to four source frames
+    // ahead of playback, including fractional rounding. The reader fills that tail with silence.
+    constexpr juce::int64 resamplingLookAhead = 4;
+    return length + juce::jmin (resamplingLookAhead, std::numeric_limits<juce::int64>::max() - length);
 }
 
 namespace

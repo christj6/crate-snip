@@ -498,9 +498,10 @@ void EditorComponent::startPreview()
         return;
     }
 
-    const auto readerRate = nextSource->getAudioFormatReader()->sampleRate;
-    transport.setSource (nextSource.get(), 32768, &readAhead, readerRate);
-    previewSource = std::move (nextSource);
+    auto buffered = std::make_unique<BufferedPreview> (std::move (nextSource), readAhead);
+    const auto readerRate = buffered->getSampleRate();
+    buffered->attachTo (transport);
+    previewSource = std::move (buffered);
     previewRange = bounds;
 
     const auto startFrame = bounds.contains (currentFrame) ? currentFrame : bounds.getStart();
@@ -550,7 +551,7 @@ void EditorComponent::timerCallback()
 
 juce::int64 EditorComponent::currentPreviewFrame() const
 {
-    const auto rate = previewSource->getAudioFormatReader()->sampleRate;
+    const auto rate = previewSource->getSampleRate();
     const auto elapsed = static_cast<juce::int64> (std::llround (transport.getCurrentPosition() * rate));
     return juce::jlimit (previewRange.getStart(), previewRange.getEnd() - 1, previewRange.getStart() + elapsed);
 }

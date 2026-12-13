@@ -67,7 +67,7 @@ private:
 
     juce::AudioDeviceManager deviceManager;
     juce::TimeSliceThread readAhead { "CrateSnip preview" };
-    std::unique_ptr<juce::AudioFormatReaderSource> previewSource;
+    std::unique_ptr<BufferedPreview> previewSource;
     juce::AudioTransportSource transport;
     juce::AudioSourcePlayer player;
     FrameRange previewRange;
