@@ -24,8 +24,21 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
-constexpr auto decodedAacPrefix = "CrateSnip-AAC-";
-constexpr auto decodedAacSuffix = ".tmp";
+constexpr char decodedAacPrefix[] = "CrateSnip-AAC-";
+constexpr char decodedAacSuffix[] = ".tmp";
+
+bool hasDecodedCacheName (const juce::String& name)
+{
+    constexpr int idStart = sizeof (decodedAacPrefix) - 1;
+    constexpr int idEnd = idStart + static_cast<int> (2 * juce::Uuid::size());
+    constexpr int nameLength = idEnd + sizeof (decodedAacSuffix) - 1;
+    if (name.length() != nameLength || ! name.startsWith (decodedAacPrefix) || ! name.endsWith (decodedAacSuffix))
+        return false;
+
+    // Uuid::toString emits lowercase hex with the version and variant of a generated UUID.
+    const auto id = name.substring (idStart, idEnd);
+    return id.containsOnly ("0123456789abcdef") && id[12] == '4' && juce::String ("89ab").containsChar (id[16]);
+}
 
 // Load Media Foundation only for AAC so the other formats still work when it is absent.
 class MediaFoundation
@@ -495,9 +508,12 @@ int deleteLeftoverDecodedAac (const juce::File& folder)
                                                              juce::String (decodedAacPrefix) + "*" + decodedAacSuffix,
                                                              juce::File::findFiles))
     {
-        // A window's open file was created without sharing, so this fails for it: only
-        // files whose window is gone get deleted.
-        if (DeleteFileW (entry.getFile().getFullPathName().toWideCharPointer()))
+        const auto& file = entry.getFile();
+        if (! hasDecodedCacheName (file.getFileName()) || file.isSymbolicLink())
+            continue;
+
+        // An open cache was created without sharing, so Windows rejects its deletion.
+        if (DeleteFileW (file.getFullPathName().toWideCharPointer()))
             ++deleted;
     }
     return deleted;

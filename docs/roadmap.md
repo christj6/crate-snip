@@ -5,7 +5,6 @@
 ### Found in the code
 
 - **Send Pause and Resume to the foobar2000 that opened the editor.** The lookup favors a registered or default installation, so a portable player can have disabled controls or another installation can receive the commands. Test a portable-only setup and one where both copies are present. [Player lookup](../src/FoobarRemote.cpp#L8)
-- **Limit AAC cleanup to CrateSnip's temporary files.** Startup deletes unlocked files matching the shared `CrateSnip-AAC-*.tmp` pattern, while CrateSnip's own filenames include a GUID. Test that cleanup removes a stale app-shaped file and preserves a similarly named unrelated file. [AAC cleanup](../src/WindowsAudio.cpp#L490)
 
 ## Performance issues
 

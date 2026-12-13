@@ -9,12 +9,11 @@ inline constexpr auto aacDecoderName = "AAC (Windows Media Foundation)";
 
 bool isAacInput (const juce::File&);
 
-/** Where decoded AAC audio is kept while a window is open. */
+/** Where temporary decoded PCM is kept while a window is open. */
 juce::File decodedAacFolder();
 
-/** Deletes decoded AAC files left in the folder by a power loss or system crash, which skip the
-    usual delete-on-close. Files another CrateSnip window has open can't be deleted, so they're
-    left alone. Returns how many were deleted.
+/** Deletes leftover PCM caches with CrateSnip's generated filename format after a power loss or
+    system crash. Windows protects caches that another window has open. Returns how many were deleted.
 */
 int deleteLeftoverDecodedAac (const juce::File& folder = decodedAacFolder());
 
