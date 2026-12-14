@@ -47,6 +47,8 @@ private:
     juce::int64 currentPreviewFrame() const;
     void exportAll();
     void chooseFolder (bool exportAfterChoosing);
+    void checkExportFolder (std::function<void (EditorComponent&, const juce::File&, bool)>);
+    void openFolderChooser (const juce::File& initialFolder, bool exportAfterChoosing);
     void showExportFolder (bool available);
     struct ExportBatch
     {
@@ -85,6 +87,7 @@ private:
     bool loading = true;
     std::unique_ptr<juce::FileChooser> chooser;
     bool choosing = false;
+    bool checkingFolder = false;
     bool exporting = false;
     bool useSessionFolder = false;
     juce::File exportFolder;

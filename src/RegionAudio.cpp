@@ -251,6 +251,26 @@ SourceFileAccess::SourceFileAccess (const juce::File& file, Sharing sharing)
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (opened != INVALID_HANDLE_VALUE)
         handle.reset (opened);
+    else
+        openError = GetLastError();
+}
+
+bool SourceFileAccess::isInUseElsewhere() const
+{
+    return handle == nullptr && (openError == ERROR_SHARING_VIOLATION || openError == ERROR_LOCK_VIOLATION);
+}
+
+bool isCloudPlaceholderTag (juce::uint32 reparseTag)
+{
+    // IO_REPARSE_TAG_CLOUD and its sixteen IO_REPARSE_TAG_CLOUD_n variants differ only in these bits.
+    constexpr juce::uint32 cloudTag = 0x9000001au;
+    constexpr juce::uint32 cloudVariantBits = 0x0000f000u;
+    return (reparseTag & ~cloudVariantBits) == cloudTag;
+}
+
+juce::String sourceAccessError (const SourceFileAccess& access)
+{
+    return access.isInUseElsewhere() ? sourceInUse : sourceUnavailable;
 }
 
 void SourceFileAccess::CloseHandle::operator() (void* opened) const noexcept
@@ -266,10 +286,18 @@ std::optional<SourceVersion> SourceFileAccess::version() const
 
     FILE_BASIC_INFO basic {};
     GetFileInformationByHandleEx (handle.get(), FileBasicInfo, &basic, sizeof (basic));
+
+    // Downloading or freeing a cloud placeholder changes its change time but not its audio.
+    // The file ID, size and last write time still catch replacements and edits.
+    FILE_ATTRIBUTE_TAG_INFO tag {};
+    const auto cloudPlaceholder = GetFileInformationByHandleEx (handle.get(), FileAttributeTagInfo, &tag, sizeof (tag))
+                                  && (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                                  && isCloudPlaceholderTag (tag.ReparseTag);
+
     return SourceVersion { info.dwVolumeSerialNumber, combineWords (info.nFileIndexHigh, info.nFileIndexLow),
                            combineWords (info.nFileSizeHigh, info.nFileSizeLow),
                            combineWords (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime),
-                           basic.ChangeTime.QuadPart };
+                           cloudPlaceholder ? 0 : basic.ChangeTime.QuadPart };
 }
 
 juce::int64 SourceFileAccess::getTotalLength()
@@ -622,7 +650,13 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
     const auto sharing = isAacInput (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
     auto stream = std::make_unique<SourceFileAccess> (file, sharing);
     const auto version = stream->version();
-    return version ? openTrackReader (formats, file, std::move (stream), *version, cancelled, failure) : nullptr;
+    if (! version)
+    {
+        if (failure != nullptr)
+            failure->message = sourceAccessError (*stream);
+        return {};
+    }
+    return openTrackReader (formats, file, std::move (stream), *version, cancelled, failure);
 }
 
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats, const juce::File& file,
@@ -661,7 +695,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
 
     auto stream = std::make_unique<SourceFileAccess> (file, SourceFileAccess::Sharing::allowWriters);
     if (stream->version() != expectedVersion)
-        return { {}, sourceUnavailable };
+        return { {}, sourceAccessError (*stream) };
 
     const auto mp3 = file.hasFileExtension ("mp3");
     const auto shortLoop = mp3 && looping && region.getStart() >= 0 && ! region.isEmpty()
@@ -875,7 +909,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
 {
     auto stream = std::make_unique<SourceFileAccess> (source);
     if (stream->version() != version)
-        return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
+        return std::vector<ExportResult> (regions.size(), { {}, sourceAccessError (*stream) });
 
     AudioOpenError failure;
     Mp3ReadWindow batch { regions };
@@ -921,7 +955,7 @@ std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion
 
     const SourceFileAccess access (source);
     if (access.version() != expectedVersion)
-        return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
+        return std::vector<ExportResult> (regions.size(), { {}, sourceAccessError (access) });
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
