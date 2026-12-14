@@ -537,6 +537,9 @@ void EditorComponent::applyPreview (FrameRange bounds, VerifiedPreview prepared)
     }
 
     const auto currentFrame = previewSource != nullptr ? currentPreviewFrame() : bounds.getStart();
+    // Wait for the audio thread to fade out the playing source first. setSource() alone leaves the
+    // transport rendering one more block from the new source while setPosition() moves it below.
+    transport.stop();
     auto buffered = std::make_unique<BufferedPreview> (std::move (prepared.source), readAhead);
     const auto readerRate = buffered->getSampleRate();
     buffered->attachTo (transport);
