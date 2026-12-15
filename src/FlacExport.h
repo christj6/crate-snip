@@ -6,7 +6,7 @@
 namespace cratesnip
 {
 
-// Reads a WAV-compatible layout for a seven- or eight-channel native FLAC stream.
+// Reads a WAV-compatible layout for a six-, seven-, or eight-channel native FLAC stream.
 std::optional<juce::AudioChannelSet> readFlacSurroundLayout (juce::InputStream&, unsigned int channels,
                                                             const std::atomic_bool* cancelled);
 

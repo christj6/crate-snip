@@ -35,8 +35,11 @@ public:
 
     std::optional<juce::AudioChannelSet> readSurroundLayout (unsigned int channels)
     {
-        // FLAC's default 6.1 and 7.1 samples are already in ascending WAV mask order.
-        waveMask = channels == 7 ? 0x70f : 0x63f;
+        // FLAC's default 5.1, 6.1 and 7.1 samples are already in ascending WAV mask order.
+        constexpr std::array defaultMasks { 0x03fu, 0x70fu, 0x63fu };
+        if (channels < 6 || channels > 8)
+            return {};
+        waveMask = defaultMasks[channels - 6];
         if (! readHeaders (readChannelMask))
             return {};
 

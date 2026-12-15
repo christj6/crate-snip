@@ -881,14 +881,16 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
 
    #if JUCE_USE_FLAC
-    if (flacInput != nullptr && (section.numChannels == 7 || section.numChannels == 8))
+    if (flacInput != nullptr && section.numChannels >= 6 && section.numChannels <= 8)
     {
         const auto flacLayout = readFlacSurroundLayout (*flacInput, section.numChannels, cancelled);
         if (cancelled != nullptr && cancelled->load())
             return { {}, "Export cancelled." };
-        if (! flacLayout)
+        if (flacLayout)
+            layout = *flacLayout;
+        else if (section.numChannels > 6)
             return { {}, "Could not read a WAV-compatible speaker layout from the FLAC." };
-        layout = *flacLayout;
+        // The native reader supplies the standard back-speaker layout for 5.1 fallback.
     }
    #endif
 

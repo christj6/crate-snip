@@ -1,9 +1,5 @@
 # CrateSnip roadmap
 
-## Bugs to fix
-
-- **Preserve explicit 5.1 FLAC speaker masks.** A FLAC tagged with the side-speaker mask `0x060f` exported with a different mask. `Test-AudioFormats.ps1 -Flac51LayoutsOnly` checks the WAV mask and speaker samples for the tagged side-speaker file and the standard layout, and fails until this is fixed. [FLAC layout handling](../src/RegionAudio.cpp#L694)
-
 ## Performance issues
 
 - **Check responsiveness when editing longer MP3 loops.** The old seek-based path took 704–915 ms to attach a 4,097-frame loop at 177 seconds into a three-minute MP3. Decoding now runs on the preview worker. Transport attachment still waits for PCM read-ahead. Measure late-loop attachment and verify that playback follows the latest drag across the 4,096-frame boundary. [Preview setup](../src/EditorComponent.cpp#L510)
