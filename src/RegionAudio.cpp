@@ -631,7 +631,15 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
            #if JUCE_USE_OGGVORBIS
             if (dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
             {
-                if (reader->numChannels == 6)
+                if (reader->numChannels == 3 || reader->numChannels == 5)
+                {
+                    // Vorbis puts the centre before the front right. WAV and stereo preview use FL, FR first.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 3, 4 };
+                    const auto layout = reader->numChannels == 3 ? juce::AudioChannelSet::createLCR()
+                                                                 : juce::AudioChannelSet::create5point0();
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
+                else if (reader->numChannels == 6)
                 {
                     // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
                     constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
