@@ -375,53 +375,69 @@ void testTruncatedAiffExport (const juce::File& folder, const std::function<void
                 result.file.deleteFile();
 }
 
-void testSurroundAiffExport (const std::function<void (bool, const char*)>& check)
+void testUnlabeledSurroundExport (const std::function<void (bool, const char*)>& check)
 {
-    // AIFF has no WAV speaker mask, so JUCE reports its generic 7.0 and 7.1 layouts, whose
-    // rear speakers WAV can't describe. Export must still write every channel.
-    for (const auto channels : { 7, 8 })
+    const auto checkFormat = [&] (juce::AudioFormat& format)
     {
-        constexpr int frames = 16;
-        juce::TemporaryFile source (".aiff"), target (".wav");
-        juce::AiffAudioFormat aiff;
-        std::unique_ptr<juce::OutputStream> sink = source.getFile().createOutputStream();
-        auto writer = aiff.createWriterFor (sink, juce::AudioFormatWriterOptions()
-                                                     .withSampleRate (48000)
-                                                     .withNumChannels (channels)
-                                                     .withBitsPerSample (24));
-        juce::AudioBuffer<float> samples (channels, frames);
-        for (int channel = 0; channel < channels; ++channel)
-            for (int frame = 0; frame < frames; ++frame)
-                samples.setSample (channel, frame, static_cast<float> (channel + 1) / 16.0f);
-        if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, frames))
+        for (const auto channels : { 7, 8 })
         {
-            check (false, "write multichannel AIFF fixture");
-            continue;
-        }
-        writer.reset();
+            constexpr int frames = 16;
+            const auto label = juce::String (channels) + "-channel " + format.getFormatName();
+            juce::TemporaryFile source (format.getFileExtensions()[0]), target (".wav");
+            std::unique_ptr<juce::OutputStream> sink = source.getFile().createOutputStream();
+            auto writer = format.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                           .withSampleRate (48000)
+                                                           .withNumChannels (channels)
+                                                           .withBitsPerSample (24)
+                                                           .withChannelLayout (juce::AudioChannelSet::discreteChannels (channels)));
+            juce::AudioBuffer<float> samples (channels, frames);
+            for (int channel = 0; channel < channels; ++channel)
+                for (int frame = 0; frame < frames; ++frame)
+                    samples.setSample (channel, frame, static_cast<float> (channel + 1) / 16.0f
+                                                      + static_cast<float> (frame) / 1024.0f);
 
-        auto stream = source.getFile().createInputStream();
-        std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? aiff.createReaderFor (stream.release(), true)
-                                                                           : nullptr);
-        const cratesnip::FrameRange region { 2, 10 };
-        const auto result = cratesnip::exportRegion (std::move (reader), region, target.getFile());
-        auto rendered = result.error.isEmpty() ? openWav (result.file) : nullptr;
-        bool matches = rendered != nullptr && static_cast<int> (rendered->numChannels) == channels
-                       && rendered->lengthInSamples == region.getLength();
-        if (matches)
-        {
-            juce::AudioBuffer<float> exported (channels, static_cast<int> (region.getLength()));
-            matches = rendered->read (&exported, 0, exported.getNumSamples(), 0, true, true);
-            for (int channel = 0; matches && channel < channels; ++channel)
-                for (int frame = 0; frame < exported.getNumSamples(); ++frame)
-                    matches = matches && std::abs (exported.getSample (channel, frame) - static_cast<float> (channel + 1) / 16.0f) < 1.0e-6f;
+            if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, frames))
+            {
+                check (false, ("write " + label + " fixture").toRawUTF8());
+                continue;
+            }
+            writer.reset();
+
+            auto stream = source.getFile().createInputStream();
+            std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? format.createReaderFor (stream.release(), true)
+                                                                               : nullptr);
+            check (reader != nullptr && reader->metadataValues.getValue ("ChannelMask", {}).isEmpty(),
+                   ("source has no stored speaker mask for " + label).toRawUTF8());
+
+            const cratesnip::FrameRange region { 2, 10 };
+            const auto result = cratesnip::exportRegion (std::move (reader), region, target.getFile());
+            auto rendered = result.error.isEmpty() ? openWav (result.file) : nullptr;
+            check (rendered != nullptr && rendered->metadataValues.getValue ("ChannelMask", {}) == "0"
+                   && rendered->getChannelLayout() == juce::AudioChannelSet::discreteChannels (channels),
+                   ("export explicit zero speaker mask for " + label).toRawUTF8());
+
+            bool matches = rendered != nullptr && static_cast<int> (rendered->numChannels) == channels
+                           && rendered->lengthInSamples == region.getLength();
+            if (matches)
+            {
+                juce::AudioBuffer<float> exported (channels, static_cast<int> (region.getLength()));
+                matches = rendered->read (&exported, 0, exported.getNumSamples(), 0, true, true);
+                const auto start = static_cast<int> (region.getStart());
+                for (int channel = 0; matches && channel < channels; ++channel)
+                    for (int frame = 0; frame < exported.getNumSamples(); ++frame)
+                        matches = matches && near (exported.getSample (channel, frame), samples.getSample (channel, frame + start));
+            }
+            rendered.reset();
+            if (result.file.existsAsFile())
+                result.file.deleteFile();
+            check (matches, ("preserve samples and channel order for " + label).toRawUTF8());
         }
-        rendered.reset();
-        if (result.file.existsAsFile())
-            result.file.deleteFile();
-        check (matches, channels == 7 ? "export a 7-channel AIFF with every channel intact"
-                                      : "export an 8-channel AIFF with every channel intact");
-    }
+    };
+
+    juce::AiffAudioFormat aiff;
+    juce::WavAudioFormat wav;
+    checkFormat (aiff);
+    checkFormat (wav);
 }
 
 void testAiffSampleDepth (const juce::File& folder, const std::function<void (bool, const char*)>& check)
@@ -744,7 +760,7 @@ int runRegionAudioTests()
 
     testTruncatedAiffExport (folder, check);
     testAiffSampleDepth (folder, check);
-    testSurroundAiffExport (check);
+    testUnlabeledSurroundExport (check);
 
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },
