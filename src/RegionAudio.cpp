@@ -122,8 +122,9 @@ bool exceedsWindowsPathLimit (const juce::String& path)
 class TemporaryExport
 {
 public:
-    explicit TemporaryExport (const juce::File& folder)
+    explicit TemporaryExport (const juce::File& folder, bool inspectWavHeader)
     {
+        const DWORD access = GENERIC_WRITE | DELETE | (inspectWavHeader ? GENERIC_READ : 0);
         for (int attempt = 0; attempt < 16; ++attempt)
         {
             const auto path = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp").getFullPathName();
@@ -133,7 +134,7 @@ public:
                 break;
             }
 
-            handle = CreateFileW (path.toWideCharPointer(), GENERIC_WRITE | DELETE, 0, nullptr,
+            handle = CreateFileW (path.toWideCharPointer(), access, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (isOpen())
                 break;
@@ -199,6 +200,57 @@ public:
         TemporaryExport& destination;
         juce::int64 position = 0;
     };
+
+    bool clearWavSpeakerMask (juce::uint32 expectedMask)
+    {
+        const auto readAt = [this] (juce::int64 position, std::span<juce::uint8> bytes)
+        {
+            LARGE_INTEGER offset {};
+            offset.QuadPart = position;
+            DWORD read = 0;
+            return SetFilePointerEx (handle, offset, nullptr, FILE_BEGIN)
+                   && ReadFile (handle, bytes.data(), static_cast<DWORD> (bytes.size()), &read, nullptr)
+                   && read == bytes.size();
+        };
+
+        LARGE_INTEGER size {};
+        std::array<juce::uint8, 12> riff {};
+        if (failed || ! GetFileSizeEx (handle, &size) || ! readAt (0, riff)
+            || (std::memcmp (riff.data(), "RIFF", 4) != 0 && std::memcmp (riff.data(), "RF64", 4) != 0)
+            || std::memcmp (riff.data() + 8, "WAVE", 4) != 0)
+            return false;
+
+        for (juce::int64 position = 12; position <= size.QuadPart - 8;)
+        {
+            std::array<juce::uint8, 8> chunk {};
+            if (! readAt (position, chunk) || std::memcmp (chunk.data(), "data", 4) == 0)
+                return false;
+
+            const auto payload = position + 8;
+            const auto length = static_cast<juce::int64> (juce::ByteOrder::littleEndianInt (chunk.data() + 4));
+            if (length + (length & 1) > size.QuadPart - payload)
+                return false;
+
+            if (std::memcmp (chunk.data(), "fmt ", 4) == 0)
+            {
+                // WAVEFORMATEXTENSIBLE stores dwChannelMask at byte 20 of the fmt payload.
+                constexpr int maskOffset = 20;
+                constexpr auto extensibleFormatTag = 0xfffe;
+                std::array<juce::uint8, maskOffset + 4> format {};
+                if (length < 40 || ! readAt (payload, format)
+                    || juce::ByteOrder::littleEndianShort (format.data()) != extensibleFormatTag
+                    || juce::ByteOrder::littleEndianInt (format.data() + maskOffset) != expectedMask)
+                    return false;
+
+                Stream stream (*this);
+                return stream.setPosition (payload + maskOffset) && stream.writeInt (0);
+            }
+
+            position = payload + length + (length & 1);
+        }
+
+        return false;
+    }
 
     bool flush()
     {
@@ -565,11 +617,28 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             }
 
            #if JUCE_USE_OGGVORBIS
-            if (reader->numChannels == 6 && dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
+            if (dynamic_cast<juce::OggVorbisAudioFormat*> (format) != nullptr)
             {
-                // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
-                constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
-                reader = std::make_unique<SurroundChannelReader> (std::move (reader), juce::AudioChannelSet::create5point1(), order);
+                if (reader->numChannels == 6)
+                {
+                    // Vorbis reader planes are FL, FC, FR, BL, BR, LFE.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 5, 3, 4 };
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), juce::AudioChannelSet::create5point1(), order);
+                }
+                else if (reader->numChannels == 7)
+                {
+                    // Vorbis 6.1 planes are FL, FC, FR, SL, SR, BC, LFE. WAV orders FL, FR, FC, LFE, BC, SL, SR.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 6, 5, 3, 4 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x70f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
+                else if (reader->numChannels == 8)
+                {
+                    // Vorbis 7.1 planes are FL, FC, FR, SL, SR, BL, BR, LFE. WAV orders FL, FR, FC, LFE, BL, BR, SL, SR.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 2, 1, 7, 5, 6, 3, 4 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
             }
            #endif
 
@@ -725,8 +794,11 @@ juce::String withoutWavExtension (const juce::String& name)
 
 juce::String regionFilename (const Region& region)
 {
+    // Remove only the characters Windows forbids. JUCE's createLegalFileName also drops
+    // legal characters such as # (F#m), @, comma, and semicolon.
+    constexpr int maxStemLength = 128;
     const auto name = withoutWavExtension (stripFilenameControls (region.name).trim());
-    auto stem = juce::File::createLegalFileName (name).trim().trimCharactersAtEnd (" .");
+    auto stem = name.removeCharacters (R"(<>:"/\|?*)").substring (0, maxStemLength).trim().trimCharactersAtEnd (" .");
     if (stem.isEmpty())
         return region.suggestedFilename;
 
@@ -794,9 +866,26 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     }
    #endif
 
+    juce::WavAudioFormat wav;
+    const auto channels = static_cast<int> (section.numChannels);
+    const auto isSevenOrEightChannels = channels == 7 || channels == 8;
+    // JUCE infers an SDDS layout for classic 7- and 8-channel WAVs even without a stored mask.
+    const auto guessedWavLayout = isSevenOrEightChannels && reader->getFormatName() == wav.getFormatName()
+                                  && reader->metadataValues.getValue ("ChannelMask", {}).isEmpty();
+    if (layout.size() != channels || ! wav.isChannelLayoutSupported (layout) || guessedWavLayout)
+        layout = channels <= 2 ? juce::AudioChannelSet::canonicalChannelSet (channels)
+                               : juce::AudioChannelSet::discreteChannels (channels);
+
+    // JUCE only writes an extensible RIFF header when the mask is nonzero. Reserve its mask field
+    // for unlabeled 7- and 8-channel exports so the finished WAV explicitly leaves those speakers unspecified.
+    const auto writeZeroMask = isSevenOrEightChannels && layout.isDiscreteLayout();
+    const auto temporaryMask = writeZeroMask ? (1u << channels) - 1u : 0u;
+    if (writeZeroMask)
+        layout = juce::AudioChannelSet::fromWaveChannelMask (static_cast<int> (temporaryMask));
+
     const auto requested = destination.withFileExtension (wavExtension);
     auto target = requested.getNonexistentSibling();
-    TemporaryExport temporary (target.getParentDirectory());
+    TemporaryExport temporary (target.getParentDirectory(), writeZeroMask);
     if (! temporary.isOpen())
         return { {}, temporary.getOpenError() == ERROR_FILENAME_EXCED_RANGE
                         ? exportFolderTooLong : "Could not write to the selected folder." };
@@ -805,14 +894,12 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
         return { {}, exportPathTooLong };
 
     std::unique_ptr<juce::OutputStream> output = std::make_unique<TemporaryExport::Stream> (temporary);
-    auto options = juce::AudioFormatWriterOptions()
-                       .withSampleRate (section.sampleRate)
-                       .withNumChannels (static_cast<int> (section.numChannels))
-                       .withBitsPerSample (24);
-    if (layout.size() == static_cast<int> (section.numChannels))
-        options = options.withChannelLayout (layout);
+    const auto options = juce::AudioFormatWriterOptions()
+                             .withSampleRate (section.sampleRate)
+                             .withNumChannels (channels)
+                             .withBitsPerSample (24)
+                             .withChannelLayout (layout);
 
-    juce::WavAudioFormat wav;
     auto writer = wav.createWriterFor (output, options);
     if (writer == nullptr)
         return { {}, "Could not create a WAV with the source audio format." };
@@ -845,6 +932,8 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
         return { {}, "Could not finish writing the WAV." };
 
     writer.reset();
+    if (writeZeroMask && ! temporary.clearWavSpeakerMask (temporaryMask))
+        return { {}, "Could not write a WAV without speaker labels." };
     if (! temporary.flush())
         return { {}, "Could not finish writing the WAV." };
     if (cancelled != nullptr && cancelled->load())

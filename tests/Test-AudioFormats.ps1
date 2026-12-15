@@ -132,6 +132,8 @@ elseif ($Surround61And71Only) {
         New-AudioFixture 'surround61-back.flac' 'FLAC 6.1 with explicit back speakers' $taggedFlacOptions -Signal $signal61Back -ChannelLayout '6.1(back)'
         New-AudioFixture 'surround71.flac' 'FLAC 7.1' $flacOptions -Signal $signal71 -ChannelLayout '7.1'
         New-AudioFixture 'surround71.opus' 'Ogg Opus 7.1' @('-c:a', 'libopus', '-mapping_family', '1') -Signal $signal71 -ChannelLayout '7.1'
+        New-AudioFixture 'surround61.ogg' 'Ogg Vorbis 6.1' @('-c:a', 'libvorbis') -Signal $signal61 -ChannelLayout '6.1'
+        New-AudioFixture 'surround71.ogg' 'Ogg Vorbis 7.1' @('-c:a', 'libvorbis') -Signal $signal71 -ChannelLayout '7.1'
     )
 }
 elseif ($Mp3TimingOnly) {

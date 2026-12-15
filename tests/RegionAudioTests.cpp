@@ -375,6 +375,71 @@ void testTruncatedAiffExport (const juce::File& folder, const std::function<void
                 result.file.deleteFile();
 }
 
+void testUnlabeledSurroundExport (const std::function<void (bool, const char*)>& check)
+{
+    const auto checkFormat = [&] (juce::AudioFormat& format)
+    {
+        for (const auto channels : { 7, 8 })
+        {
+            constexpr int frames = 16;
+            const auto label = juce::String (channels) + "-channel " + format.getFormatName();
+            juce::TemporaryFile source (format.getFileExtensions()[0]), target (".wav");
+            std::unique_ptr<juce::OutputStream> sink = source.getFile().createOutputStream();
+            auto writer = format.createWriterFor (sink, juce::AudioFormatWriterOptions()
+                                                           .withSampleRate (48000)
+                                                           .withNumChannels (channels)
+                                                           .withBitsPerSample (24)
+                                                           .withChannelLayout (juce::AudioChannelSet::discreteChannels (channels)));
+            juce::AudioBuffer<float> samples (channels, frames);
+            for (int channel = 0; channel < channels; ++channel)
+                for (int frame = 0; frame < frames; ++frame)
+                    samples.setSample (channel, frame, static_cast<float> (channel + 1) / 16.0f
+                                                      + static_cast<float> (frame) / 1024.0f);
+
+            if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (samples, 0, frames))
+            {
+                check (false, ("write " + label + " fixture").toRawUTF8());
+                continue;
+            }
+            writer.reset();
+
+            auto stream = source.getFile().createInputStream();
+            std::unique_ptr<juce::AudioFormatReader> reader (stream != nullptr ? format.createReaderFor (stream.release(), true)
+                                                                               : nullptr);
+            check (reader != nullptr && reader->metadataValues.getValue ("ChannelMask", {}).isEmpty(),
+                   ("source has no stored speaker mask for " + label).toRawUTF8());
+
+            const cratesnip::FrameRange region { 2, 10 };
+            const auto result = cratesnip::exportRegion (std::move (reader), region, target.getFile());
+            auto rendered = result.error.isEmpty() ? openWav (result.file) : nullptr;
+            check (rendered != nullptr && rendered->metadataValues.getValue ("ChannelMask", {}) == "0"
+                   && rendered->getChannelLayout() == juce::AudioChannelSet::discreteChannels (channels),
+                   ("export explicit zero speaker mask for " + label).toRawUTF8());
+
+            bool matches = rendered != nullptr && static_cast<int> (rendered->numChannels) == channels
+                           && rendered->lengthInSamples == region.getLength();
+            if (matches)
+            {
+                juce::AudioBuffer<float> exported (channels, static_cast<int> (region.getLength()));
+                matches = rendered->read (&exported, 0, exported.getNumSamples(), 0, true, true);
+                const auto start = static_cast<int> (region.getStart());
+                for (int channel = 0; matches && channel < channels; ++channel)
+                    for (int frame = 0; frame < exported.getNumSamples(); ++frame)
+                        matches = matches && near (exported.getSample (channel, frame), samples.getSample (channel, frame + start));
+            }
+            rendered.reset();
+            if (result.file.existsAsFile())
+                result.file.deleteFile();
+            check (matches, ("preserve samples and channel order for " + label).toRawUTF8());
+        }
+    };
+
+    juce::AiffAudioFormat aiff;
+    juce::WavAudioFormat wav;
+    checkFormat (aiff);
+    checkFormat (wav);
+}
+
 void testAiffSampleDepth (const juce::File& folder, const std::function<void (bool, const char*)>& check)
 {
     constexpr int frames = 16;
@@ -695,6 +760,7 @@ int runRegionAudioTests()
 
     testTruncatedAiffExport (folder, check);
     testAiffSampleDepth (folder, check);
+    testUnlabeledSurroundExport (check);
 
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },
@@ -858,6 +924,14 @@ int runRegionAudioTests()
            "a name containing only controls uses its suggestion");
     const cratesnip::Region reserved { { 1, 2 }, "Artist - Title - 02.wav", "CON.wav" };
     check (cratesnip::regionFilename (reserved) == "_CON.wav", "reserved device name becomes a filename");
+    const cratesnip::Region legalSymbols { { 1, 2 }, "Artist - Title - 02.wav", "F#m stab, take@2; ^1" };
+    check (cratesnip::regionFilename (legalSymbols) == "F#m stab, take@2; ^1.wav",
+           "keep characters that Windows allows in filenames");
+    const cratesnip::Region illegalSymbols { { 1, 2 }, "Artist - Title - 02.wav", R"(a<b>c:d"e/f\g|h?i*j)" };
+    check (cratesnip::regionFilename (illegalSymbols) == "abcdefghij.wav", "remove characters that Windows forbids");
+    const cratesnip::Region longName { { 1, 2 }, "Artist - Title - 02.wav", juce::String::repeatedString ("a", 200) };
+    check (cratesnip::regionFilename (longName) == juce::String::repeatedString ("a", 128) + ".wav",
+           "long names keep a 128-character stem");
 
     return failures;
 }
