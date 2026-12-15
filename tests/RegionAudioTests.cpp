@@ -785,6 +785,21 @@ int runRegionAudioTests()
         juce::FileOutputStream tagWriter (source.getFile());
         check (access.version() == version && ! tagWriter.openedOk(), "export access keeps the source unchanged");
     }
+    {
+        const auto filesBefore = folder.getNumberOfChildFiles (juce::File::findFiles);
+        juce::FileOutputStream tagWriter (source.getFile());
+        const cratesnip::SourceFileAccess blocked (source.getFile());
+        check (tagWriter.openedOk() && ! blocked.version() && blocked.isInUseElsewhere(),
+               "a program writing to the source blocks export access");
+        const auto locked = cratesnip::exportRegions (source.getFile(), *version, { cuts[0] }, folder);
+        check (locked.size() == 1 && locked[0].error == cratesnip::sourceInUse,
+               "export says another program is using the source instead of asking to reopen it");
+        check (folder.getNumberOfChildFiles (juce::File::findFiles) == filesBefore, "a locked source produces no exports");
+    }
+    check (! cratesnip::SourceFileAccess (folder.getChildFile ("missing.wav")).isInUseElsewhere()
+               && cratesnip::sourceAccessError (cratesnip::SourceFileAccess (folder.getChildFile ("missing.wav")))
+                      == cratesnip::sourceUnavailable,
+           "a missing source still asks to reopen the track");
 
     {
         juce::TemporaryFile previewFile (".wav");

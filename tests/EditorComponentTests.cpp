@@ -44,19 +44,23 @@ juce::TextButton* findButton (juce::Component& editor, const juce::String& text)
     return nullptr;
 }
 
+juce::TextEditor* findFilename (juce::Component& editor)
+{
+    for (auto* child : editor.getChildren())
+        if (auto* field = dynamic_cast<juce::TextEditor*> (child); field != nullptr && field->getTitle() == "WAV filename")
+            return field;
+    return nullptr;
+}
+
 void testFilenameUndo (juce::Component& editor, const std::function<bool (bool, const char*)>& check)
 {
     auto* waveform = findWaveform (editor);
     auto* remove = findButton (editor, "Remove region");
-    juce::TextEditor* filename = nullptr;
+    auto* filename = findFilename (editor);
     juce::ListBox* list = nullptr;
     for (auto* child : editor.getChildren())
-    {
-        if (auto* field = dynamic_cast<juce::TextEditor*> (child); field != nullptr && field->getTitle() == "WAV filename")
-            filename = field;
         if (auto* rows = dynamic_cast<juce::ListBox*> (child); rows != nullptr && rows->getTitle() == "Regions")
             list = rows;
-    }
 
     if (! check (waveform != nullptr && waveform->onRegionCreated && waveform->onRegionSelected
                  && filename != nullptr && filename->onTextChange && list != nullptr && list->getListBoxModel() != nullptr
@@ -172,17 +176,22 @@ int runEditorComponentTests()
     const auto name = request.suggestedFilename (1);
     const auto expected = originalFolder.getChildFile (name);
     const auto redirected = newFolder.getChildFile (name);
+    const auto editedAfterClick = originalFolder.getChildFile ("edited-after-click.wav");
     const juce::ScopeGuard cleanExports { [&]
     {
         expected.deleteFile();
         redirected.deleteFile();
+        editedAfterClick.deleteFile();
     } };
 
     cratesnip::EditorComponent first (request, settings.getFile());
     auto* firstWaveform = findWaveform (first);
     auto* exportButton = findButton (first, "Export All");
-    if (! check (firstWaveform != nullptr && firstWaveform->onRegionCreated
-                 && exportButton != nullptr && exportButton->onClick,
+    auto* firstFolderButton = findButton (first, "Export folder...");
+    auto* firstFilename = findFilename (first);
+    if (! check (firstWaveform != nullptr && firstWaveform->onRegionCreated && firstWaveform->onRegionResized
+                 && exportButton != nullptr && exportButton->onClick && firstFolderButton != nullptr
+                 && firstFilename != nullptr && firstFilename->onTextChange,
                  "find the editor's region and export actions"))
         return failures;
 
@@ -194,7 +203,7 @@ int runEditorComponentTests()
     {
         if (second == nullptr)
         {
-            if (! firstWaveform->hasTrack())
+            if (! firstWaveform->hasTrack() || ! firstFolderButton->isEnabled())
                 return false;
             if (! check (showsFolder (first, originalFolder), "the first window displays the original default folder")
                 || ! check (saveDefaultFolder (settings.getFile(), newFolder), "save a different default folder"))
@@ -220,15 +229,25 @@ int runEditorComponentTests()
             if (! check (exportButton->isEnabled(), "enable Export All with a marked cut"))
                 return true;
             exportButton->onClick();
+            // Change both the cut and its name before the folder result can reach the UI.
+            firstFilename->setText ("edited-after-click", false);
+            firstFilename->onTextChange();
+            firstWaveform->onRegionResized (0, { 0, 4 });
             exportStarted = true;
         }
 
-        if (! expected.existsAsFile() && ! redirected.existsAsFile())
+        if (! expected.existsAsFile() && ! redirected.existsAsFile() && ! editedAfterClick.existsAsFile())
             return false;
 
         check (showsFolder (first, originalFolder), "Export All keeps the first window's displayed folder");
         check (expected.existsAsFile() && ! redirected.existsAsFile(),
                "the first window exports only to its displayed folder after the default changes");
+        auto stream = expected.createInputStream();
+        juce::WavAudioFormat wav;
+        const auto saved = std::unique_ptr<juce::AudioFormatReader> (
+            stream != nullptr ? wav.createReaderFor (stream.release(), true) : nullptr);
+        check (saved != nullptr && saved->lengthInSamples == 8 && ! editedAfterClick.existsAsFile(),
+               "Export All saves the name and bounds captured before checking the folder");
         return true;
     });
     check (timer.run(), "the offscreen editor test opens both tracks and finishes exporting");

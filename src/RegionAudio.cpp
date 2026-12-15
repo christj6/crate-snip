@@ -303,6 +303,18 @@ SourceFileAccess::SourceFileAccess (const juce::File& file, Sharing sharing)
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (opened != INVALID_HANDLE_VALUE)
         handle.reset (opened);
+    else
+        openError = GetLastError();
+}
+
+bool SourceFileAccess::isInUseElsewhere() const
+{
+    return handle == nullptr && (openError == ERROR_SHARING_VIOLATION || openError == ERROR_LOCK_VIOLATION);
+}
+
+juce::String sourceAccessError (const SourceFileAccess& access)
+{
+    return access.isInUseElsewhere() ? sourceInUse : sourceUnavailable;
 }
 
 void SourceFileAccess::CloseHandle::operator() (void* opened) const noexcept
@@ -691,7 +703,13 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
     const auto sharing = isAacInput (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
     auto stream = std::make_unique<SourceFileAccess> (file, sharing);
     const auto version = stream->version();
-    return version ? openTrackReader (formats, file, std::move (stream), *version, cancelled, failure) : nullptr;
+    if (! version)
+    {
+        if (failure != nullptr)
+            failure->message = sourceAccessError (*stream);
+        return {};
+    }
+    return openTrackReader (formats, file, std::move (stream), *version, cancelled, failure);
 }
 
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats, const juce::File& file,
@@ -730,7 +748,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
 
     auto stream = std::make_unique<SourceFileAccess> (file, SourceFileAccess::Sharing::allowWriters);
     if (stream->version() != expectedVersion)
-        return { {}, sourceUnavailable };
+        return { {}, sourceAccessError (*stream) };
 
     const auto mp3 = file.hasFileExtension ("mp3");
     const auto shortLoop = mp3 && looping && region.getStart() >= 0 && ! region.isEmpty()
@@ -964,7 +982,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
 {
     auto stream = std::make_unique<SourceFileAccess> (source);
     if (stream->version() != version)
-        return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
+        return std::vector<ExportResult> (regions.size(), { {}, sourceAccessError (*stream) });
 
     AudioOpenError failure;
     Mp3ReadWindow batch { regions };
@@ -1010,7 +1028,7 @@ std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion
 
     const SourceFileAccess access (source);
     if (access.version() != expectedVersion)
-        return std::vector<ExportResult> (regions.size(), { {}, sourceUnavailable });
+        return std::vector<ExportResult> (regions.size(), { {}, sourceAccessError (access) });
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();

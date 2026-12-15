@@ -77,6 +77,9 @@ public:
     explicit SourceFileAccess (const juce::File&, Sharing = Sharing::blockWriters);
     std::optional<SourceVersion> version() const;
 
+    /** True when the source couldn't be opened because another program has it open, such as a tag editor. */
+    bool isInUseElsewhere() const;
+
     juce::int64 getTotalLength() override;
     juce::int64 getPosition() override;
     bool setPosition (juce::int64) override;
@@ -89,10 +92,15 @@ private:
         void operator() (void*) const noexcept;
     };
     std::unique_ptr<void, CloseHandle> handle;
+    juce::uint32 openError = 0;
     juce::int64 position = 0;
 };
 
 inline constexpr auto sourceUnavailable = "The source changed or is unavailable. Reopen the track in CrateSnip.";
+inline constexpr auto sourceInUse = "Another program is using the source file, such as a tag editor. Close it and try again.";
+
+/** sourceInUse when another program holds the source open, otherwise sourceUnavailable. */
+juce::String sourceAccessError (const SourceFileAccess&);
 
 struct AudioOpenError
 {

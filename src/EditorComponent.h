@@ -9,7 +9,7 @@ namespace cratesnip
 {
 
 class EditorComponent final : public juce::Component,
-                              private juce::Timer,
+                              private juce::MultiTimer,
                               private juce::ListBoxModel
 {
 public:
@@ -23,7 +23,7 @@ private:
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
-    void timerCallback() override;
+    void timerCallback (int timerId) override;
     int getNumRows() override;
     juce::String getNameForRow (int) override;
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
@@ -46,7 +46,10 @@ private:
     void stopPreview();
     juce::int64 currentPreviewFrame() const;
     void exportAll();
-    void chooseFolder (bool exportAfterChoosing);
+    void chooseFolder();
+    void checkExportFolder (const juce::File& folder, std::function<void (bool)> onFinished);
+    void pollExportFolder();
+    void openFolderChooser (const juce::File& initialFolder, std::vector<Region> cuts = {});
     void showExportFolder (bool available);
     struct ExportBatch
     {
@@ -85,6 +88,8 @@ private:
     bool loading = true;
     std::unique_ptr<juce::FileChooser> chooser;
     bool choosing = false;
+    struct FolderCheck;
+    std::unique_ptr<FolderCheck> folderCheck;
     bool exporting = false;
     bool useSessionFolder = false;
     juce::File exportFolder;
