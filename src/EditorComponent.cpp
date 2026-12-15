@@ -1,11 +1,16 @@
 #include "EditorComponent.h"
 
 #include <cmath>
+#include <system_error>
+#include <thread>
 
 namespace cratesnip
 {
 namespace
 {
+
+constexpr int previewTimer = 1;
+constexpr int folderCheckTimer = 2;
 
 juce::PropertiesFile::Options exportSettingsOptions()
 {
@@ -66,8 +71,17 @@ struct EditorComponent::StartupData
     std::unique_ptr<juce::AudioFormatReader> reader;
     juce::String error;
     juce::File exportFolder;
-    bool exportFolderAvailable = false;
     std::unique_ptr<FoobarRemote> foobar;
+};
+
+struct EditorComponent::FolderCheck
+{
+    enum class Result { pending, available, unavailable };
+
+    std::shared_ptr<std::atomic<Result>> result = std::make_shared<std::atomic<Result>> (Result::pending);
+    std::function<void (bool)> onFinished;
+    double startedAtMs = juce::Time::getMillisecondCounterHiRes();
+    std::optional<juce::String> previousStatus;
 };
 
 EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settingsFile)
@@ -136,7 +150,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
         if (retryBatch)
             beginExport (*retryBatch);
     };
-    folderButton.onClick = [this] { chooseFolder (false); };
+    folderButton.onClick = [this] { chooseFolder(); };
     waveform.onRegionCreated = [this] (FrameRange range) { addRegion (range); };
     waveform.onRegionSelected = [this] (int index) { selectRegion (index); };
     waveform.onRegionResized = [this] (int index, FrameRange range) { resizeRegion (index, range); };
@@ -164,13 +178,16 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
 
 EditorComponent::~EditorComponent()
 {
+    stopTimer (folderCheckTimer);
+    folderCheck.reset();
+    stopTimer (previewTimer);
+
     regionList.setModel (nullptr);
     chooser.reset();
     mp3Preview.cancel();
     cancelFileJobs.store (true);
     fileJobs.removeAllJobs (true, -1);
 
-    stopTimer();
     deviceManager.removeAudioCallback (&player);
     player.setSource (nullptr);
     transport.setSource (nullptr);
@@ -234,7 +251,6 @@ void EditorComponent::startLoading()
             return;
 
         data.exportFolder = loadExportFolder (settingsFile);
-        data.exportFolderAvailable = data.exportFolder != juce::File() && data.exportFolder.isDirectory();
         if (cancelled->load())
             return;
 
@@ -288,8 +304,9 @@ void EditorComponent::finishLoading (StartupData data)
 {
     loading = false;
     exportFolder = std::move (data.exportFolder);
-    showExportFolder (data.exportFolderAvailable);
     foobar = std::move (data.foobar);
+    showExportFolder (true);
+    checkExportFolder (exportFolder, [this] (bool available) { showExportFolder (available); });
 
     if (data.reader == nullptr)
     {
@@ -552,14 +569,14 @@ void EditorComponent::applyPreview (FrameRange bounds, VerifiedPreview prepared)
     transport.start();
     previewStartedAtMs = juce::Time::getMillisecondCounterHiRes();
     waveform.setPreviewFrame (startFrame);
-    startTimerHz (30);
+    startTimer (previewTimer, 1000 / 30);
     updateControls();
 }
 
 void EditorComponent::stopPreview()
 {
     mp3Preview.cancel();
-    stopTimer();
+    stopTimer (previewTimer);
     if (previewSource != nullptr)
     {
         transport.stop();
@@ -575,8 +592,14 @@ void EditorComponent::stopPreview()
     updateControls();
 }
 
-void EditorComponent::timerCallback()
+void EditorComponent::timerCallback (int timerId)
 {
+    if (timerId == folderCheckTimer)
+    {
+        pollExportFolder();
+        return;
+    }
+
     if (mp3Preview.isPending())
     {
         if (previewSource != nullptr && transport.isPlaying())
@@ -630,80 +653,89 @@ void EditorComponent::exportAll()
     if (regions.empty() || choosing || exporting)
         return;
 
-    checkExportFolder ([] (EditorComponent& editor, const juce::File& folder, bool available)
+    const auto folder = exportFolder;
+    checkExportFolder (folder, [this, folder, cuts = regions] (bool available) mutable
     {
+        showExportFolder (available);
         if (available)
-        {
-            editor.showExportFolder (true);
-            editor.beginExport ({ editor.regions, folder });
-        }
+            beginExport ({ std::move (cuts), folder });
         else
-        {
-            editor.showExportFolder (false);
-            editor.openFolderChooser (editor.request.file.getParentDirectory(), true);
-        }
+            openFolderChooser (request.file.getParentDirectory(), std::move (cuts));
     });
 }
 
-void EditorComponent::chooseFolder (bool exportAfterChoosing)
+void EditorComponent::chooseFolder()
 {
     if (choosing || exporting)
         return;
 
-    checkExportFolder ([exportAfterChoosing] (EditorComponent& editor, const juce::File& folder, bool available)
+    const auto folder = exportFolder;
+    checkExportFolder (folder, [this, folder] (bool available)
     {
-        editor.showExportFolder (available);
-        editor.openFolderChooser (available ? folder : editor.request.file.getParentDirectory(), exportAfterChoosing);
+        showExportFolder (available);
+        openFolderChooser (available ? folder : request.file.getParentDirectory());
     });
 }
 
-void EditorComponent::checkExportFolder (std::function<void (EditorComponent&, const juce::File&, bool)> then)
+void EditorComponent::checkExportFolder (const juce::File& folder, std::function<void (bool)> onFinished)
 {
-    const auto folder = exportFolder;
     if (folder == juce::File())
     {
-        then (*this, folder, false);
+        onFinished (false);
         return;
     }
 
-    // An offline network share or mapped drive can take tens of seconds to answer, so ask
-    // from a detached thread. Closing the window doesn't wait for it.
-    static constexpr auto checkingMessage = "Checking the export folder...";
-    const juce::Component::SafePointer<EditorComponent> safe (this);
+    auto check = std::make_unique<FolderCheck>();
+    check->onFinished = std::move (onFinished);
+    try
+    {
+        // The worker owns only the path and result. It can finish after the editor and
+        // JUCE's message queue have been destroyed.
+        std::thread ([folder, result = check->result]
+        {
+            result->store (folder.isDirectory() ? FolderCheck::Result::available : FolderCheck::Result::unavailable);
+        }).detach();
+    }
+    catch (const std::system_error&)
+    {
+        setStatus ("Could not start the export folder check. Try again.");
+        updateControls();
+        return;
+    }
+
+    folderCheck = std::move (check);
     choosing = true;
-    checkingFolder = true;
     updateControls();
-
-    // A local folder answers at once, so only say what's happening when the check is slow.
-    const auto previousStatus = status.getText();
-    juce::Timer::callAfterDelay (300, [safe]
-    {
-        if (safe != nullptr && safe->checkingFolder)
-            safe->setStatus (checkingMessage);
-    });
-
-    const auto finish = [safe, folder, previousStatus, then] (bool available)
-    {
-        if (safe == nullptr)
-            return;
-
-        safe->choosing = false;
-        safe->checkingFolder = false;
-        if (safe->status.getText() == checkingMessage)
-            safe->setStatus (previousStatus);
-        safe->updateControls();
-        then (*safe, folder, available);
-    };
-
-    if (! juce::Thread::launch ([folder, finish]
-                                {
-                                    const auto available = folder.isDirectory();
-                                    juce::MessageManager::callAsync ([finish, available] { finish (available); });
-                                }))
-        finish (folder.isDirectory());
+    startTimer (folderCheckTimer, 20);
 }
 
-void EditorComponent::openFolderChooser (const juce::File& initialFolder, bool exportAfterChoosing)
+void EditorComponent::pollExportFolder()
+{
+    if (closePrompt != nullptr)
+        return;
+
+    static constexpr auto checkingMessage = "Checking the export folder...";
+    const auto result = folderCheck->result->load();
+    if (result == FolderCheck::Result::pending)
+    {
+        if (! folderCheck->previousStatus && juce::Time::getMillisecondCounterHiRes() - folderCheck->startedAtMs >= 300.0)
+        {
+            folderCheck->previousStatus = status.getText();
+            setStatus (checkingMessage);
+        }
+        return;
+    }
+
+    stopTimer (folderCheckTimer);
+    auto completed = std::move (folderCheck);
+    choosing = false;
+    if (completed->previousStatus && status.getText() == checkingMessage)
+        setStatus (*completed->previousStatus);
+    updateControls();
+    completed->onFinished (result == FolderCheck::Result::available);
+}
+
+void EditorComponent::openFolderChooser (const juce::File& initialFolder, std::vector<Region> cuts)
 {
     if (choosing || exporting)
         return;
@@ -713,24 +745,35 @@ void EditorComponent::openFolderChooser (const juce::File& initialFolder, bool e
     updateControls();
 
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                          [safe = juce::Component::SafePointer<EditorComponent> (this), exportAfterChoosing]
-                          (const auto& dialog)
+                          [safe = juce::Component::SafePointer<EditorComponent> (this), cuts = std::move (cuts)]
+                          (const auto& dialog) mutable
                           {
                               if (safe == nullptr)
                                   return;
 
                               safe->choosing = false;
                               const auto folder = dialog.getResult();
-                              if (folder.isDirectory())
+                              if (folder == juce::File())
                               {
+                                  safe->updateControls();
+                                  return;
+                              }
+
+                              safe->checkExportFolder (folder, [safe, folder, cuts = std::move (cuts)] (bool available) mutable
+                              {
+                                  if (! available)
+                                  {
+                                      safe->setStatus ("The selected export folder is unavailable.");
+                                      return;
+                                  }
+
                                   safe->exportFolder = folder;
                                   safe->useSessionFolder = ! saveExportFolder (safe->exportSettingsFile, folder);
                                   safe->showExportFolder (true);
                                   safe->setStatus ({});
-                                  if (exportAfterChoosing)
-                                      safe->beginExport ({ safe->regions, folder });
-                              }
-                              safe->updateControls();
+                                  if (! cuts.empty())
+                                      safe->beginExport ({ std::move (cuts), folder });
+                              });
                           });
 }
 

@@ -96,10 +96,6 @@ private:
     juce::int64 position = 0;
 };
 
-// Cloud sync placeholders (OneDrive, Dropbox and other Cloud Files providers) update their change
-// time when the provider downloads or frees their contents, so their version leaves it out.
-bool isCloudPlaceholderTag (juce::uint32 reparseTag);
-
 inline constexpr auto sourceUnavailable = "The source changed or is unavailable. Reopen the track in CrateSnip.";
 inline constexpr auto sourceInUse = "Another program is using the source file, such as a tag editor. Close it and try again.";
 

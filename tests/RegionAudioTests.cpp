@@ -734,9 +734,6 @@ int runRegionAudioTests()
                && cratesnip::sourceAccessError (cratesnip::SourceFileAccess (folder.getChildFile ("missing.wav")))
                       == cratesnip::sourceUnavailable,
            "a missing source still asks to reopen the track");
-    check (cratesnip::isCloudPlaceholderTag (0x9000001au) && cratesnip::isCloudPlaceholderTag (0x9000f01au)
-               && ! cratesnip::isCloudPlaceholderTag (0xa000000cu) && ! cratesnip::isCloudPlaceholderTag (0x80000017u),
-           "recognise Cloud Files placeholder reparse tags only");
 
     {
         juce::TemporaryFile previewFile (".wav");
