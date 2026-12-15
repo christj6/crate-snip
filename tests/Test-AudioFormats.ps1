@@ -7,15 +7,16 @@ param(
     [switch] $WmaCutsOnly,
     [switch] $VorbisSurroundOnly,
     [switch] $Surround61And71Only,
+    [switch] $Flac51LayoutsOnly,
     [switch] $Mp3TimingOnly
 )
 
 $ErrorActionPreference = 'Stop'
-$focusedChecks = @($WmaCutsOnly, $VorbisSurroundOnly, $Surround61And71Only, $Mp3TimingOnly | Where-Object { $_ })
+$focusedChecks = @($WmaCutsOnly, $VorbisSurroundOnly, $Surround61And71Only, $Flac51LayoutsOnly, $Mp3TimingOnly | Where-Object { $_ })
 if ($focusedChecks.Count -gt 1) {
     throw 'Select one focused audio check at a time.'
 }
-$compareReferences = $VorbisSurroundOnly -or $Surround61And71Only -or $Mp3TimingOnly
+$compareReferences = $VorbisSurroundOnly -or $Surround61And71Only -or $Flac51LayoutsOnly -or $Mp3TimingOnly
 $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application).Source
 $ffprobe = (Get-Command ffprobe.exe -CommandType Application).Source
 $tester = Join-Path $BuildDirectory "CrateSnipTests_artefacts\$Configuration\CrateSnipTests.exe"
@@ -30,14 +31,18 @@ $wmaSignal = 'aevalsrc=floor(t/2)*0.8*sin(2*PI*351*t)|floor(t/2)*0.65*sin(2*PI*5
 $surroundTones = (220, 330, 440, 55, 550, 660 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }) -join '|'
 $surroundSignal = "aevalsrc=${surroundTones}:c=5.1:s=48000:d=1"
 
+# Expected is the result this fixture should produce. The script fails when any result differs,
+# including an unexpected Pass, so update the expectation and docs/audio-formats.md together.
 function New-AudioFixture ([string] $File, [string] $Format, [string[]] $EncoderOptions,
-                           [string] $Signal = $stereoSignal, [string] $ChannelLayout = '') {
+                           [string] $Signal = $stereoSignal, [string] $ChannelLayout = '',
+                           [ValidateSet('Pass', 'No decoder', 'Could not open')] [string] $Expected = 'Pass') {
     [pscustomobject]@{
         File = $File
         Format = $Format
         EncoderOptions = $EncoderOptions
         Signal = $Signal
         ChannelLayout = $ChannelLayout
+        Expected = $Expected
     }
 }
 
@@ -54,46 +59,63 @@ $cases = @(
     New-AudioFixture 'pcm24.wav' 'WAV PCM 24-bit' @('-c:a', 'pcm_s24le')
     New-AudioFixture 'float32.wav' 'WAV float 32-bit' @('-c:a', 'pcm_f32le')
     New-AudioFixture 'surround.wav' 'WAV PCM 24-bit 5.1' @('-c:a', 'pcm_s24le') -Signal $surroundSignal -ChannelLayout '5.1'
-    New-AudioFixture 'rf64.wav' 'RF64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-rf64', 'always')
-    New-AudioFixture 'wave64.w64' 'Wave64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-f', 'w64')
-    New-AudioFixture 'ima.wav' 'WAV IMA ADPCM' @('-c:a', 'adpcm_ima_wav')
+    New-AudioFixture 'rf64.wav' 'RF64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-rf64', 'always') -Expected 'Could not open'
+    New-AudioFixture 'wave64.w64' 'Wave64 PCM 24-bit' @('-c:a', 'pcm_s24le', '-f', 'w64') -Expected 'No decoder'
+    New-AudioFixture 'ima.wav' 'WAV IMA ADPCM' @('-c:a', 'adpcm_ima_wav') -Expected 'Could not open'
     New-AudioFixture 'pcm16.aiff' 'AIFF PCM 16-bit' @('-c:a', 'pcm_s16be')
     New-AudioFixture 'pcm24.aif' 'AIFF PCM 24-bit' @('-c:a', 'pcm_s24be', '-f', 'aiff')
-    New-AudioFixture 'float32.aifc' 'AIFF-C float 32-bit' @('-c:a', 'pcm_f32be', '-f', 'aiff')
+    New-AudioFixture 'float32.aifc' 'AIFF-C float 32-bit' @('-c:a', 'pcm_f32be', '-f', 'aiff') -Expected 'No decoder'
     New-AudioFixture 'lossless16.flac' 'FLAC 16-bit' @('-c:a', 'flac', '-sample_fmt', 's16')
     New-AudioFixture 'lossless24.flac' 'FLAC 24-bit at 96 kHz' @('-c:a', 'flac', '-ar', '96000', '-sample_fmt', 's32', '-bits_per_raw_sample', '24')
-    New-AudioFixture 'ogg-lossless.oga' 'Ogg FLAC' @('-c:a', 'flac', '-f', 'ogg')
+    New-AudioFixture 'ogg-lossless.oga' 'Ogg FLAC' @('-c:a', 'flac', '-f', 'ogg') -Expected 'No decoder'
     New-AudioFixture 'constant.mp3' 'MP3 CBR' @('-c:a', 'libmp3lame', '-b:a', '192k')
     New-AudioFixture 'variable.mp3' 'MP3 VBR' @('-c:a', 'libmp3lame', '-q:a', '2')
-    New-AudioFixture 'layer2.mp2' 'MPEG Layer II' @('-c:a', 'mp2', '-b:a', '192k')
+    New-AudioFixture 'layer2.mp2' 'MPEG Layer II' @('-c:a', 'mp2', '-b:a', '192k') -Expected 'No decoder'
     New-AudioFixture 'vorbis.ogg' 'Ogg Vorbis' @('-c:a', 'libvorbis')
-    New-AudioFixture 'vorbis.oga' 'Ogg Vorbis' @('-c:a', 'libvorbis', '-f', 'ogg')
+    New-AudioFixture 'vorbis.oga' 'Ogg Vorbis' @('-c:a', 'libvorbis', '-f', 'ogg') -Expected 'No decoder'
     New-AudioFixture 'opus.opus' 'Ogg Opus' @('-c:a', 'libopus', '-f', 'ogg')
-    New-AudioFixture 'opus.ogg' 'Ogg Opus' @('-c:a', 'libopus', '-f', 'ogg')
-    New-AudioFixture 'opus.webm' 'WebM Opus' @('-c:a', 'libopus', '-f', 'webm')
-    New-AudioFixture 'opus.mka' 'Matroska Opus' @('-c:a', 'libopus', '-f', 'matroska')
+    New-AudioFixture 'opus.ogg' 'Ogg Opus' @('-c:a', 'libopus', '-f', 'ogg') -Expected 'Could not open'
+    New-AudioFixture 'opus.webm' 'WebM Opus' @('-c:a', 'libopus', '-f', 'webm') -Expected 'No decoder'
+    New-AudioFixture 'opus.mka' 'Matroska Opus' @('-c:a', 'libopus', '-f', 'matroska') -Expected 'No decoder'
     New-AudioFixture 'windows1.wma' 'WMA v1' @('-c:a', 'wmav1') -Signal $wmaSignal
     New-AudioFixture 'windows2.wma' 'WMA v2' @('-c:a', 'wmav2') -Signal $wmaSignal
     New-AudioFixture 'windows2.asf' 'ASF with WMA v2' @('-c:a', 'wmav2') -Signal $wmaSignal
     New-AudioFixture 'aac-lc.aac' 'AAC-LC in ADTS' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'adts')
     New-AudioFixture 'aac-lc.m4a' 'AAC-LC in M4A' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'ipod')
     New-AudioFixture 'aac-lc.mp4' 'AAC-LC in audio-only MP4' @('-c:a', 'aac', '-profile:a', 'aac_low', '-f', 'mp4')
-    New-AudioFixture 'alac.m4a' 'Apple Lossless in M4A' @('-c:a', 'alac', '-f', 'ipod')
-    New-AudioFixture 'wavpack.wv' 'WavPack lossless' @('-c:a', 'wavpack')
-    New-AudioFixture 'true-audio.tta' 'True Audio' @('-c:a', 'tta')
-    New-AudioFixture 'pcm.caf' 'CAF PCM' @('-c:a', 'pcm_s16le', '-f', 'caf')
-    New-AudioFixture 'mulaw.au' 'AU mu-law' @('-c:a', 'pcm_mulaw', '-f', 'au')
-    New-AudioFixture 'speex.spx' 'Ogg Speex' @('-c:a', 'libspeex', '-ar', '16000', '-ac', '1', '-f', 'ogg')
-    New-AudioFixture 'dolby.ac3' 'Dolby AC-3' @('-c:a', 'ac3', '-f', 'ac3')
-    New-AudioFixture 'dolby.eac3' 'Dolby E-AC-3' @('-c:a', 'eac3', '-f', 'eac3')
-    New-AudioFixture 'dts.dts' 'DTS' @('-c:a', 'dca', '-strict', '-2', '-f', 'dts')
+    New-AudioFixture 'alac.m4a' 'Apple Lossless in M4A' @('-c:a', 'alac', '-f', 'ipod') -Expected 'Could not open'
+    New-AudioFixture 'wavpack.wv' 'WavPack lossless' @('-c:a', 'wavpack') -Expected 'No decoder'
+    New-AudioFixture 'true-audio.tta' 'True Audio' @('-c:a', 'tta') -Expected 'No decoder'
+    New-AudioFixture 'pcm.caf' 'CAF PCM' @('-c:a', 'pcm_s16le', '-f', 'caf') -Expected 'No decoder'
+    New-AudioFixture 'mulaw.au' 'AU mu-law' @('-c:a', 'pcm_mulaw', '-f', 'au') -Expected 'No decoder'
+    New-AudioFixture 'speex.spx' 'Ogg Speex' @('-c:a', 'libspeex', '-ar', '16000', '-ac', '1', '-f', 'ogg') -Expected 'No decoder'
+    New-AudioFixture 'dolby.ac3' 'Dolby AC-3' @('-c:a', 'ac3', '-f', 'ac3') -Expected 'No decoder'
+    New-AudioFixture 'dolby.eac3' 'Dolby E-AC-3' @('-c:a', 'eac3', '-f', 'eac3') -Expected 'No decoder'
+    New-AudioFixture 'dts.dts' 'DTS' @('-c:a', 'dca', '-strict', '-2', '-f', 'dts') -Expected 'No decoder'
 )
 
 if ($WmaCutsOnly) {
     $cases = @($cases | Where-Object { [IO.Path]::GetExtension($_.File) -in '.wma', '.asf' })
 }
 elseif ($VorbisSurroundOnly) {
-    $cases = @(New-AudioFixture 'vorbis-surround.ogg' 'Ogg Vorbis 5.1' @('-c:a', 'libvorbis') -Signal $surroundSignal -ChannelLayout '5.1')
+    # Vorbis orders three channels FL, FC, FR and five channels FL, FC, FR, BL, BR.
+    $tones = 220, 330, 440, 550, 660 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }
+    $signal30 = "aevalsrc=$($tones[0..2] -join '|'):c=3.0:s=48000:d=1"
+    $signal50 = "aevalsrc=$($tones -join '|'):c=5.0:s=48000:d=1"
+    $cases = @(
+        New-AudioFixture 'vorbis-surround.ogg' 'Ogg Vorbis 5.1' @('-c:a', 'libvorbis') -Signal $surroundSignal -ChannelLayout '5.1'
+        New-AudioFixture 'vorbis-30.ogg' 'Ogg Vorbis 3.0' @('-c:a', 'libvorbis') -Signal $signal30 -ChannelLayout '3.0'
+        New-AudioFixture 'vorbis-50.ogg' 'Ogg Vorbis 5.0' @('-c:a', 'libvorbis') -Signal $signal50 -ChannelLayout '5.0'
+    )
+}
+elseif ($Flac51LayoutsOnly) {
+    # FFmpeg's 5.1 uses the back speakers (WAV mask 0x3F). 5.1(side) uses the side speakers (0x60F).
+    $flacOptions = @('-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24')
+    $sideSignal = $surroundSignal.Replace(':c=5.1:', ':c=5.1(side):')
+    $cases = @(
+        New-AudioFixture 'surround51.flac' 'FLAC 5.1' $flacOptions -Signal $surroundSignal -ChannelLayout '5.1'
+        New-AudioFixture 'surround51-side.flac' 'FLAC 5.1 tagged with side speakers' ($flacOptions + @('-metadata', 'WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x060F')) -Signal $sideSignal -ChannelLayout '5.1(side)'
+    )
 }
 elseif ($Surround61And71Only) {
     $tones = 220, 330, 440, 55, 550, 660, 770, 880 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }
@@ -141,6 +163,7 @@ try {
             Format = $case.Format
             Extension = [IO.Path]::GetExtension($case.File)
             Codec = ''
+            Expected = $case.Expected
             Result = 'Fixture unavailable'
             Decoder = ''
             Details = ''
@@ -191,16 +214,18 @@ try {
             $row.Details = $result.details
         }
     }
-    if ($focusedChecks.Count -eq 1) {
-        $failures = @($rows.Values | Where-Object { $_.Result -ne 'Pass' })
-        if ($failures.Count -gt 0) {
-            $details = $failures | ForEach-Object { "$($_.Format) ($($_.Result)): $($_.Details)" }
-            $check = if ($WmaCutsOnly) { 'WMA cut' }
-                     elseif ($VorbisSurroundOnly) { '5.1 Vorbis' }
-                     elseif ($Surround61And71Only) { '6.1 and 7.1 surround' }
-                     else { 'MP3 timing' }
-            throw ("$check regression test failed.`n" + ($details -join "`n"))
+    $failures = @($rows.Values | Where-Object { $_.Result -ne $_.Expected })
+    if ($failures.Count -gt 0) {
+        $details = $failures | ForEach-Object {
+            "$($_.Format) $($_.Extension): expected $($_.Expected), got $($_.Result). $($_.Details)".TrimEnd()
         }
+        $check = if ($WmaCutsOnly) { 'WMA cut' }
+                 elseif ($VorbisSurroundOnly) { 'Vorbis surround' }
+                 elseif ($Surround61And71Only) { '6.1 and 7.1 surround' }
+                 elseif ($Flac51LayoutsOnly) { '5.1 FLAC layout' }
+                 elseif ($Mp3TimingOnly) { 'MP3 timing' }
+                 else { 'Format sweep' }
+        throw ("$check regression test failed.`n" + ($details -join "`n"))
     }
     $rows.Values
 }

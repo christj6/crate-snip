@@ -89,11 +89,15 @@ cmake --build build --config Release --target CrateSnipTests
 .\tests\Test-AudioFormats.ps1 | Format-Table -AutoSize
 ```
 
+The sweep fails if any fixture's result differs from the one recorded for it in `Test-AudioFormats.ps1`, including a format that unexpectedly passes or a fixture FFmpeg can't generate. When a reader change is meant to alter a result, update the fixture's `-Expected` value and the table above together.
+
 Use the `-WmaCutsOnly` switch on `Test-AudioFormats.ps1` to run only the WMA and ASF cut checks. The command exits with an error if any fixture fails.
 
-Use `-VorbisSurroundOnly` to check 5.1 Ogg Vorbis separately. CrateSnip maps Vorbis channels to WAV speaker order and uses the front left and right for stereo preview. The regression checks all six exported channels against an independent decode. [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+Use `-VorbisSurroundOnly` to check 3.0, 5.0, and 5.1 Ogg Vorbis separately. CrateSnip maps 5.1 Vorbis channels to WAV speaker order and uses the front left and right for stereo preview. The regression checks every exported channel against an independent decode. The 3.0 and 5.0 fixtures fail until CrateSnip also reorders those layouts, which Vorbis stores as FL, FC, FR and FL, FC, FR, BL, BR. [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
 
 Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, 7.1 Opus, and 6.1 and 7.1 Ogg Vorbis, along with native 6.1 and 7.1 WAV controls. Each speaker has a distinct tone, and the probe compares the exported WAV's speaker mask and samples with an independent decode. For seven- and eight-channel FLAC, CrateSnip uses the standard layout or a complete speaker mask supplied by the file. Seven- and eight-channel files with no WAV-compatible speaker layout of their own, such as AIFF, export with the WAV writer's default layout. [FLAC channel masks](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6.2) · [Opus channel mappings](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1.2) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+
+Use `-Flac51LayoutsOnly` to check 5.1 FLAC export with the back speakers and with an explicit side-speaker mask, `WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x060F`. The probe compares the exported WAV's speaker mask and samples with an independent decode. The side-speaker fixture fails until CrateSnip reads the mask from six-channel FLAC.
 
 Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs, checks a standard-rate preview and export near the end of the track, and checks two passes through a nonzero low-rate loop. CrateSnip counts complete audio frames to get the duration of standard-rate MP3s without a Xing or Info header. It also counts frames in MPEG-2 and MPEG-2.5 MP3s and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
 

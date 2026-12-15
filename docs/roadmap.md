@@ -2,8 +2,8 @@
 
 ## Bugs to fix
 
-- **Preserve 3.0 and 5.0 Vorbis speaker order.** Test both preview and WAV export with a distinct signal in each channel and compare the speaker order and samples with an independent decode. [Vorbis channel mapping](../src/RegionAudio.cpp#L495)
-- **Preserve explicit 5.1 FLAC speaker masks.** A FLAC tagged with the side-speaker mask `0x060f` exported with a different mask. Verify the WAV mask and speaker samples for both the tagged side-speaker file and the standard layout. [FLAC layout handling](../src/RegionAudio.cpp#L694)
+- **Preserve 3.0 and 5.0 Vorbis speaker order.** `Test-AudioFormats.ps1 -VorbisSurroundOnly` compares preview and WAV export with an independent decode, and its 3.0 and 5.0 fixtures fail until this is fixed. [Vorbis channel mapping](../src/RegionAudio.cpp#L495)
+- **Preserve explicit 5.1 FLAC speaker masks.** A FLAC tagged with the side-speaker mask `0x060f` exported with a different mask. `Test-AudioFormats.ps1 -Flac51LayoutsOnly` checks the WAV mask and speaker samples for the tagged side-speaker file and the standard layout, and fails until this is fixed. [FLAC layout handling](../src/RegionAudio.cpp#L694)
 
 ## Performance issues
 
