@@ -164,6 +164,30 @@ juce::MemoryBlock id3v1()
     return tag;
 }
 
+juce::MemoryBlock littleEndian (juce::uint32 value)
+{
+    juce::MemoryBlock block;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto byte = static_cast<char> ((value >> (8 * i)) & 0xff);
+        block.append (&byte, 1);
+    }
+    return block;
+}
+
+// An APEv2 tag with itemBytes of item data. Its footer's size counts the items and footer, not the header.
+juce::MemoryBlock apeTag (juce::uint32 itemBytes, bool withHeader)
+{
+    const auto part = [&] (bool isHeader)
+    {
+        const auto flags = (withHeader ? 0x80000000u : 0u) | (isHeader ? 0x20000000u : 0u);
+        return join ({ text ("APETAGEX"), littleEndian (2000), littleEndian (itemBytes + 32), littleEndian (1),
+                       littleEndian (flags), juce::MemoryBlock (8, true) });
+    };
+    return withHeader ? join ({ part (true), juce::MemoryBlock (itemBytes, true), part (false) })
+                      : join ({ juce::MemoryBlock (itemBytes, true), part (false) });
+}
+
 void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
 {
     const auto start = [] (const juce::MemoryBlock& data)
@@ -216,6 +240,20 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
 
     check (! count (join ({ plain, juce::MemoryBlock (64, true) }), 0),
            "unrecognised trailing data falls back to the native length");
+
+    const auto plainEnd = static_cast<juce::int64> (plain.getSize());
+    for (const auto withHeader : { false, true })
+    {
+        const auto ape = count (join ({ plain, apeTag (40, withHeader) }), 0);
+        check (ape && ape->samples == 11520 && ape->bytes.getEnd() == plainEnd,
+               withHeader ? "a trailing APEv2 tag with a header ends the count without changing it"
+                          : "a trailing APEv2 tag without a header ends the count without changing it");
+        const auto apeAndId3v1 = count (join ({ plain, apeTag (40, withHeader), id3v1() }), 0);
+        check (apeAndId3v1 && apeAndId3v1->samples == 11520 && apeAndId3v1->bytes.getEnd() == plainEnd,
+               "an APEv2 tag followed by ID3v1 ends the count without changing it");
+    }
+    check (! count (join ({ plain, juce::MemoryBlock (8, true), apeTag (40, false) }), 0),
+           "data between the audio and an APEv2 tag falls back to the native length");
     check (! count (join ({ frames (mpeg1Stereo, 5), frames (mpeg1Mono, 5) }), 0),
            "an MPEG-1 switch between stereo and mono falls back to the native length");
     check (! count (join ({ frames (mpeg1Stereo, 5), frames (mpeg1At48k, 5) }), 0),
@@ -326,6 +364,11 @@ int runGaplessTests()
     const juce::MemoryBlock lameFrame (static_cast<const char*> (lameTagged.getData()) + id3Bytes, lameTagged.getSize() - id3Bytes);
     const auto footer = read (join ({ id3v2 (16, true), lameFrame }), "track.mp3");
     check (footer && footer->skipFrames == 1105, "an ID3v2 footer is skipped before the LAME tag");
+
+    // Like the decoder, look past junk between the ID3v2 tag and the frame holding the LAME tag.
+    const auto junk = read (join ({ id3v2 (16), juce::MemoryBlock (1000, true), lameFrame }), "track.mp3");
+    check (junk && junk->skipFrames == 1105 && junk->lengthFrames == -(576 + 756),
+           "junk before the first frame doesn't hide the LAME tag");
 
     testMp3FrameScanning (check);
 

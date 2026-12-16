@@ -745,13 +745,31 @@ int runRegionAudioTests()
 
         const auto deepFolder = folder.getChildFile (juce::String::repeatedString ("d", 230 - folderLength - 1));
         check (deepFolder.createDirectory().wasOk(), "create a deep export folder");
-        const auto deepResult = cratesnip::exportRegion (openWav (source.getFile()), region,
-                                                         deepFolder.getChildFile ("short.wav"));
-        check (deepResult.error.startsWith ("The export folder path is too long."),
-               "a folder too deep for the temporary WAV reports a shorter-folder remedy");
+        // The temporary file's name is longer than short.wav, so its path exceeds 259 UTF-16 units.
+        const auto deepTarget = deepFolder.getChildFile ("short.wav");
+        const auto deepResult = cratesnip::exportRegion (openWav (source.getFile()), region, deepTarget);
+        check (deepResult.error.isEmpty() && deepResult.file == deepTarget && deepTarget.existsAsFile()
+               && deepFolder.getNumberOfChildFiles (juce::File::findFiles) == 1,
+               "a deep folder exports when the finished WAV's path fits, even if the temporary name doesn't");
         if (deepResult.file.existsAsFile())
             deepResult.file.deleteFile();
         deepFolder.deleteFile();
+
+        // Unfinished exports left by a power loss are removed. Others' names and open files are kept.
+        const auto stale = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp");
+        const auto inProgress = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp");
+        const auto unrelated = folder.getChildFile (".cratesnip-notes.tmp");
+        check (stale.replaceWithText ("partial") && inProgress.replaceWithText ("partial")
+               && unrelated.replaceWithText ("keep"), "create leftover export fixtures");
+        {
+            juce::FileOutputStream held (inProgress); // Opened without delete sharing, like a running export.
+            check (held.openedOk() && cratesnip::deleteLeftoverExports (folder) == 1,
+                   "delete exactly one leftover temporary export");
+        }
+        check (! stale.exists() && inProgress.existsAsFile() && unrelated.existsAsFile(),
+               "keep open temporary exports and files with other names");
+        inProgress.deleteFile();
+        unrelated.deleteFile();
     }
 
    #if JUCE_USE_FLAC
