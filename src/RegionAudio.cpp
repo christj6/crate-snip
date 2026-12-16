@@ -299,7 +299,7 @@ public:
         std::memcpy (info->FileName, path.c_str(), nameBytes + sizeof (wchar_t));
 
         // A file waiting for deletion can't be renamed.
-        if (! setDeletePending (false))
+        if (deletePending && ! setDeletePending (false))
             return GetLastError();
 
         // ReplaceIfExists stays false. The handle identifies the file we created.
@@ -317,12 +317,17 @@ public:
 private:
     bool setDeletePending (bool deleteOnClose)
     {
-        FILE_DISPOSITION_INFO disposition { deleteOnClose ? TRUE : FALSE };
-        return SetFileInformationByHandle (handle, FileDispositionInfo, &disposition, sizeof (disposition)) != FALSE;
+        FILE_DISPOSITION_INFO disposition { static_cast<BOOLEAN> (deleteOnClose) };
+        if (! SetFileInformationByHandle (handle, FileDispositionInfo, &disposition, sizeof (disposition)))
+            return false;
+
+        deletePending = deleteOnClose;
+        return true;
     }
 
     HANDLE handle = INVALID_HANDLE_VALUE;
     DWORD openError = ERROR_SUCCESS;
+    bool deletePending = false;
     bool failed = false;
     bool published = false;
 };
@@ -1071,8 +1076,13 @@ ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader> reader, Fram
 
 int deleteLeftoverExports (const juce::File& folder)
 {
+    if (folder == juce::File())
+        return 0;
+
+    // The search pattern and temporary paths can exceed MAX_PATH even when a WAV fits.
+    const auto extendedFolder = juce::File::createFileWithoutCheckingPath (withLongPathPrefix (folder.getFullPathName()));
     int deleted = 0;
-    for (const auto& entry : juce::RangedDirectoryIterator (folder, false,
+    for (const auto& entry : juce::RangedDirectoryIterator (extendedFolder, false,
                                                              juce::String (temporaryExportPrefix) + "*" + temporaryExportSuffix,
                                                              juce::File::findFiles))
     {
@@ -1081,7 +1091,7 @@ int deleteLeftoverExports (const juce::File& folder)
             continue;
 
         // An export in progress holds its file open without sharing, so Windows refuses to delete it.
-        if (DeleteFileW (withLongPathPrefix (file.getFullPathName()).toWideCharPointer()))
+        if (DeleteFileW (file.getFullPathName().toWideCharPointer()))
             ++deleted;
     }
     return deleted;

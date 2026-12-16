@@ -175,17 +175,23 @@ juce::MemoryBlock littleEndian (juce::uint32 value)
     return block;
 }
 
-// An APEv2 tag with itemBytes of item data. Its footer's size counts the items and footer, not the header.
-juce::MemoryBlock apeTag (juce::uint32 itemBytes, bool withHeader)
+juce::MemoryBlock apeItem (const char* key, const juce::MemoryBlock& value, bool binary = false)
+{
+    return join ({ littleEndian (static_cast<juce::uint32> (value.getSize())), littleEndian (binary ? 2u : 0u),
+                   text (key), juce::MemoryBlock (1, true), value });
+}
+
+juce::MemoryBlock apeTag (const juce::MemoryBlock& item, bool withHeader)
 {
     const auto part = [&] (bool isHeader)
     {
         const auto flags = (withHeader ? 0x80000000u : 0u) | (isHeader ? 0x20000000u : 0u);
-        return join ({ text ("APETAGEX"), littleEndian (2000), littleEndian (itemBytes + 32), littleEndian (1),
+        return join ({ text ("APETAGEX"), littleEndian (2000),
+                       littleEndian (static_cast<juce::uint32> (item.getSize()) + 32), littleEndian (1),
                        littleEndian (flags), juce::MemoryBlock (8, true) });
     };
-    return withHeader ? join ({ part (true), juce::MemoryBlock (itemBytes, true), part (false) })
-                      : join ({ juce::MemoryBlock (itemBytes, true), part (false) });
+    return withHeader ? join ({ part (true), item, part (false) })
+                      : join ({ item, part (false) });
 }
 
 void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
@@ -242,18 +248,57 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
            "unrecognised trailing data falls back to the native length");
 
     const auto plainEnd = static_cast<juce::int64> (plain.getSize());
+    const auto title = apeItem ("Title", text ("Tagged MP3"));
     for (const auto withHeader : { false, true })
     {
-        const auto ape = count (join ({ plain, apeTag (40, withHeader) }), 0);
+        const auto tag = apeTag (title, withHeader);
+        const auto ape = count (join ({ plain, tag }), 0);
         check (ape && ape->samples == 11520 && ape->bytes.getEnd() == plainEnd,
                withHeader ? "a trailing APEv2 tag with a header ends the count without changing it"
                           : "a trailing APEv2 tag without a header ends the count without changing it");
-        const auto apeAndId3v1 = count (join ({ plain, apeTag (40, withHeader), id3v1() }), 0);
+        const auto apeAndId3v1 = count (join ({ plain, tag, id3v1() }), 0);
         check (apeAndId3v1 && apeAndId3v1->samples == 11520 && apeAndId3v1->bytes.getEnd() == plainEnd,
                "an APEv2 tag followed by ID3v1 ends the count without changing it");
     }
-    check (! count (join ({ plain, juce::MemoryBlock (8, true), apeTag (40, false) }), 0),
+
+    const auto footerOnlyTag = apeTag (title, false);
+    check (! count (join ({ plain, juce::MemoryBlock (8, true), footerOnlyTag }), 0),
            "data between the audio and an APEv2 tag falls back to the native length");
+    const auto changeFooter = [&] (int field, juce::uint32 value)
+    {
+        auto tag = footerOnlyTag;
+        tag.copyFrom (littleEndian (value).getData(), static_cast<int> (tag.getSize()) - 32 + field, 4);
+        return tag;
+    };
+    check (! count (join ({ plain, changeFooter (8, 3000) }), 0),
+           "an unsupported APEv2 version falls back to the native length");
+    check (! count (join ({ plain, changeFooter (20, 0x20000000u) }), 0),
+           "an APEv2 header cannot stand in for the footer");
+    check (! count (join ({ plain, changeFooter (20, 0x40000000u) }), 0),
+           "an APEv2 footer flag cannot say that the footer is absent");
+
+    auto mismatchedHeader = apeTag (title, true);
+    mismatchedHeader.copyFrom (littleEndian (1000).getData(), 8, 4);
+    check (! count (join ({ plain, mismatchedHeader }), 0),
+           "an APEv2 footer that declares a header requires a matching header");
+
+    // The little-endian value length starts with a valid MPEG-1 frame header.
+    juce::MemoryBlock artwork (0x0010fbff, true);
+    artwork.copyFrom ("cover.png", 0, 9);
+    auto artTag = apeTag (apeItem ("Cover Art (Front)", artwork, true), false);
+    const auto withArtwork = count (join ({ plain, artTag }), 0);
+    check (withArtwork && withArtwork->samples == 11520 && withArtwork->bytes.getEnd() == plainEnd,
+           "an MPEG sync pattern at the start of a footer-only APEv2 tag is skipped");
+    artTag.copyFrom ("TAG", static_cast<int> (artTag.getSize()) - 128, 3);
+    const auto withTagMarkerInArtwork = count (join ({ plain, artTag }), 0);
+    check (withTagMarkerInArtwork && withTagMarkerInArtwork->samples == 11520,
+           "an ID3v1 marker inside an APEv2 item does not hide its footer");
+
+    auto tagMarkerInAudio = plain;
+    tagMarkerInAudio.copyFrom ("TAG", static_cast<int> (plainEnd) - 128, 3);
+    const auto complete = count (tagMarkerInAudio, 0);
+    check (complete && complete->samples == 11520 && complete->bytes.getEnd() == plainEnd,
+           "an ID3v1 marker inside the final MPEG frame does not shorten the frame count");
     check (! count (join ({ frames (mpeg1Stereo, 5), frames (mpeg1Mono, 5) }), 0),
            "an MPEG-1 switch between stereo and mono falls back to the native length");
     check (! count (join ({ frames (mpeg1Stereo, 5), frames (mpeg1At48k, 5) }), 0),
@@ -369,6 +414,12 @@ int runGaplessTests()
     const auto junk = read (join ({ id3v2 (16), juce::MemoryBlock (1000, true), lameFrame }), "track.mp3");
     check (junk && junk->skipFrames == 1105 && junk->lengthFrames == -(576 + 756),
            "junk before the first frame doesn't hide the LAME tag");
+
+    auto freeFormat = lameTagged;
+    static_cast<juce::uint8*> (freeFormat.getData())[id3Bytes + 2] = 0;
+    const auto freeFormatTag = read (freeFormat, "track.mp3");
+    check (freeFormatTag && freeFormatTag->skipFrames == 1105,
+           "a free-format header still allows reading a LAME tag at the start");
 
     testMp3FrameScanning (check);
 
