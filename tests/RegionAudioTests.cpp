@@ -743,15 +743,41 @@ int runRegionAudioTests()
         if (wideResult.file == wideTarget)
             wideResult.file.deleteFile();
 
-        const auto deepFolder = folder.getChildFile (juce::String::repeatedString ("d", 230 - folderLength - 1));
-        check (deepFolder.createDirectory().wasOk(), "create a deep export folder");
-        const auto deepResult = cratesnip::exportRegion (openWav (source.getFile()), region,
-                                                         deepFolder.getChildFile ("short.wav"));
-        check (deepResult.error.startsWith ("The export folder path is too long."),
-               "a folder too deep for the temporary WAV reports a shorter-folder remedy");
-        if (deepResult.file.existsAsFile())
-            deepResult.file.deleteFile();
-        deepFolder.deleteFile();
+        const auto deepFolder = folder.getChildFile (juce::String::repeatedString ("d", 249 - folderLength - 1));
+        const auto extendedDeepFolder = juce::File::createFileWithoutCheckingPath (R"(\\?\)" + deepFolder.getFullPathName());
+        check (extendedDeepFolder.createDirectory().wasOk(), "create a deep export folder");
+
+        // Only the finished WAV fits MAX_PATH. The temporary path and the cleanup wildcard need the prefix.
+        const auto deepTarget = deepFolder.getChildFile ("short.wav");
+        const auto deepStale = extendedDeepFolder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp");
+        check (deepStale.replaceWithText ("partial"), "create a leftover export with a long path");
+        const auto deepVersion = cratesnip::SourceFileAccess (source.getFile()).version();
+        const auto deepResults = deepVersion ? cratesnip::exportRegions (source.getFile(), *deepVersion,
+                                                                         { { region, "short.wav", {} } }, deepFolder)
+                                             : std::vector<cratesnip::ExportResult>();
+        check (deepResults.size() == 1 && deepResults.front().error.isEmpty() && deepResults.front().file == deepTarget
+               && deepTarget.existsAsFile(), "export a WAV at the path limit using an extended-length temporary path");
+        check (! deepStale.exists() && extendedDeepFolder.getNumberOfChildFiles (juce::File::findFiles) == 1,
+               "remove stale temporary exports when the cleanup wildcard exceeds MAX_PATH");
+        deepTarget.deleteFile();
+        deepStale.deleteFile();
+        extendedDeepFolder.deleteFile();
+
+        // Unfinished exports left by a power loss are removed. Others' names and open files are kept.
+        const auto stale = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp");
+        const auto inProgress = folder.getChildFile (".cratesnip-" + juce::Uuid().toString() + ".tmp");
+        const auto unrelated = folder.getChildFile (".cratesnip-notes.tmp");
+        check (stale.replaceWithText ("partial") && inProgress.replaceWithText ("partial")
+               && unrelated.replaceWithText ("keep"), "create leftover export fixtures");
+        {
+            juce::FileOutputStream held (inProgress); // Opened without delete sharing, like a running export.
+            check (held.openedOk() && cratesnip::deleteLeftoverExports (folder) == 1,
+                   "delete exactly one leftover temporary export");
+        }
+        check (! stale.exists() && inProgress.existsAsFile() && unrelated.existsAsFile(),
+               "keep open temporary exports and files with other names");
+        inProgress.deleteFile();
+        unrelated.deleteFile();
     }
 
    #if JUCE_USE_FLAC

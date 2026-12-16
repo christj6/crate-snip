@@ -99,7 +99,7 @@ Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, 7.1 Opus
 
 Use `-Flac51LayoutsOnly` to check 5.1 FLAC export with the back speakers and with an explicit side-speaker mask, `WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x060F`. The probe compares the exported WAV's speaker mask and samples with an independent decode. CrateSnip preserves a valid explicit six-channel speaker mask and uses the standard back-speaker layout when the tag does not supply a usable one.
 
-Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs, checks a standard-rate preview and export near the end of the track, and checks two passes through a nonzero low-rate loop. CrateSnip counts complete audio frames to get the duration of standard-rate MP3s without a Xing or Info header. It also counts frames in MPEG-2 and MPEG-2.5 MP3s and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
+Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe compares CrateSnip's frame counts with FFmpeg-decoded WAVs, checks a standard-rate preview and export near the end of the track, and checks two passes through a nonzero low-rate loop. CrateSnip counts complete audio frames to get the duration of standard-rate MP3s without a Xing or Info header. The count may end at an APEv2 tag, an ID3v1 tag, or both. Any other data after the last frame leaves the duration to JUCE's reader. It also counts frames in MPEG-2 and MPEG-2.5 MP3s and decodes them continuously into the temporary PCM cache. A 22.05 kHz stereo cache uses about 10.6 MB per minute.
 
 ### MP3 preview alignment
 

@@ -41,7 +41,9 @@ std::optional<juce::int64> mp3MetadataEnd (juce::InputStream& stream)
 
 std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
 {
-    const auto frameStart = mp3MetadataEnd (stream);
+    // Use the decoder's bounded sync search and retain direct tag reads for free-format headers.
+    const auto first = findMp3Start (stream);
+    const auto frameStart = first ? std::optional { first->offset } : mp3MetadataEnd (stream);
 
     // The tag lives in the first frame, a silent one that decoders skip.
     std::array<juce::uint8, 512> frame {};
@@ -165,6 +167,61 @@ bool hasXingHeader (juce::InputStream& stream, juce::int64 start, const Mp3Heade
                && (std::memcmp (tag.data(), "Xing", 4) == 0 || std::memcmp (tag.data(), "Info", 4) == 0);
     };
     return hasTag (header.xingOffset) || (header.hasCrc && hasTag (header.xingOffset + 2));
+}
+
+std::optional<juce::int64> apeTagStart (juce::InputStream& stream, juce::int64 audioStart, juce::int64 end)
+{
+    constexpr int tagBlockBytes = 32;
+    constexpr juce::uint32 containsHeader = 0x80000000u;
+    constexpr juce::uint32 lacksFooter = 0x40000000u;
+    constexpr juce::uint32 isHeader = 0x20000000u;
+
+    std::array<juce::uint8, tagBlockBytes> footer {};
+    if (end - audioStart < tagBlockBytes || ! stream.setPosition (end - tagBlockBytes)
+        || ! readExactly (stream, footer.data(), tagBlockBytes) || std::memcmp (footer.data(), "APETAGEX", 8) != 0)
+        return {};
+
+    const auto version = juce::ByteOrder::littleEndianInt (footer.data() + 8);
+    const auto size = static_cast<juce::int64> (juce::ByteOrder::littleEndianInt (footer.data() + 12));
+    const auto flags = juce::ByteOrder::littleEndianInt (footer.data() + 20);
+    const auto hasHeader = (flags & containsHeader) != 0;
+    // The recorded size includes the items and footer. A header adds 32 bytes.
+    const auto bytes = size + (hasHeader ? tagBlockBytes : 0);
+    if (version != 2000 || (flags & (lacksFooter | isHeader)) != 0
+        || size < tagBlockBytes || bytes > end - audioStart)
+        return {};
+
+    const auto start = end - bytes;
+    if (hasHeader)
+    {
+        std::array<juce::uint8, tagBlockBytes> header {};
+        if (! stream.setPosition (start) || ! readExactly (stream, header.data(), tagBlockBytes)
+            || std::memcmp (header.data(), footer.data(), 20) != 0
+            || juce::ByteOrder::littleEndianInt (header.data() + 20) != (flags | isHeader))
+            return {};
+    }
+
+    return start;
+}
+
+juce::int64 trailingTagsStart (juce::InputStream& stream, juce::int64 audioStart, juce::int64 end)
+{
+    auto id3Start = end;
+    constexpr juce::int64 id3v1Bytes = 128;
+    std::array<char, 3> id3 {};
+    if (end - audioStart >= id3v1Bytes && stream.setPosition (end - id3v1Bytes)
+        && readExactly (stream, id3.data(), 3) && std::memcmp (id3.data(), "TAG", 3) == 0)
+        id3Start -= id3v1Bytes;
+
+    if (const auto ape = apeTagStart (stream, audioStart, id3Start))
+        return *ape;
+
+    // APE item data can happen to contain "TAG" 128 bytes from the physical end.
+    if (id3Start != end)
+        if (const auto ape = apeTagStart (stream, audioStart, end))
+            return *ape;
+
+    return id3Start;
 }
 
 struct Mp4Box
@@ -443,9 +500,11 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
 
     // Xing/Info is a metadata packet and contributes no decoded audio frames.
     const auto audioStart = tagged ? firstFrame + first->bytes : firstFrame;
+    const auto tagStart = first->isLowRate() ? end : trailingTagsStart (stream, audioStart, end);
     auto position = audioStart;
     juce::int64 samples = 0;
-    while (position <= end - 4)
+    // Stop at a tag boundary only when the frame scan lands on it.
+    while (position <= end - 4 && position != tagStart)
     {
         if (cancelled != nullptr && cancelled->load())
             return {};
@@ -459,14 +518,9 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
 
     if (samples == 0)
         return {};
-    if (! first->isLowRate() && position != end)
-    {
-        // Do not replace the native length with a partial count after a discontinuity.
-        std::array<char, 3> tag {};
-        if (end - position != 128 || ! stream.setPosition (position)
-            || ! readExactly (stream, tag.data(), 3) || std::memcmp (tag.data(), "TAG", 3) != 0)
-            return {};
-    }
+    // Do not replace the native length with a partial count after a discontinuity.
+    if (! first->isLowRate() && position != end && position != tagStart)
+        return {};
     return Mp3FrameCount { { audioStart, position }, samples, first->sampleRate };
 }
 
