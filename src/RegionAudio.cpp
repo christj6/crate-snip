@@ -2,6 +2,7 @@
 #include "WindowsAudio.h"
 #include "FlacExport.h"
 #include "Gapless.h"
+#include "Mp3FrameReader.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <cwchar>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <string>
 
@@ -597,6 +599,33 @@ struct Mp3ReadWindow
 };
 
 #if JUCE_USE_MP3AUDIOFORMAT
+// Indexing reads every frame header, so reuse the index while the same source stays open.
+std::shared_ptr<const Mp3FrameIndex> indexedMp3Frames (juce::InputStream& stream, juce::int64 firstFrame,
+                                                     const SourceVersion& version, const std::atomic_bool* cancelled)
+{
+    static std::mutex mutex;
+    static std::optional<SourceVersion> cachedVersion;
+    static std::shared_ptr<const Mp3FrameIndex> cached;
+    {
+        const std::lock_guard lock (mutex);
+        if (cachedVersion == version)
+            return cached;
+    }
+
+    auto index = indexMp3Frames (stream, firstFrame, cancelled);
+    if (cancelled != nullptr && cancelled->load())
+        return {};
+
+    std::shared_ptr<const Mp3FrameIndex> shared;
+    if (index)
+        shared = std::make_shared<const Mp3FrameIndex> (std::move (*index));
+
+    const std::lock_guard lock (mutex);
+    cachedVersion = version;
+    cached = shared;
+    return shared;
+}
+
 FrameRange requestedSpan (std::span<const Region> cuts, juce::int64 length)
 {
     const FrameRange available { 0, length };
@@ -641,6 +670,16 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                         return trimToRealAudio (std::move (reader), gapless);
                     continue; // Leave Windows Media available when the native decoder fails to open.
                 }
+
+                // Exact random access makes decoding from frame zero unnecessary for preview and export.
+                if (auto index = indexedMp3Frames (*stream, start->offset, version, cancelled))
+                {
+                    if (auto reader = makeMp3FrameReader (std::move (stream), std::move (index)))
+                        return trimToRealAudio (std::move (reader), gapless);
+                    return {};
+                }
+                if (cancelled != nullptr && cancelled->load())
+                    break;
                 mp3Frames = countMp3Frames (*stream, start->offset, cancelled);
             }
             if ((cancelled != nullptr && cancelled->load()) || ! stream->setPosition (0))
@@ -812,8 +851,8 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
         return previewFromLoopCache (std::move (loopCache), region);
 
     const std::array cuts { Region { region, {}, {} } };
-    // Use the same forward decode as export. Seeking directly into standard-rate MP3s
-    // can repeat the preceding encoded frame at a cut boundary.
+    // Indexed standard-rate MP3s read the cut directly. Other MP3s use the same forward decode as
+    // export, because JUCE's own seek can land a frame away from the continuous decode.
     Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0 };
     AudioOpenError failure;
     auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,

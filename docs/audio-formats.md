@@ -103,7 +103,9 @@ Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe com
 
 ### MP3 preview alignment
 
-MP3 preview and export both decode continuously to keep cuts aligned at encoded frame boundaries. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
+JUCE's own MP3 seek can land one frame (1,152 samples) away from a continuous decode. CrateSnip never uses it for standard-rate (MPEG-1) MP3s. When the track opens, CrateSnip indexes where every audio frame starts, which takes a few tens of milliseconds for an hour of audio. Each read at a new position starts a fresh decoder one frame before it. Synthetic silent frames ahead of that decoder supply the bit reservoir data the frame refers back to, and put the synthesis filter in the same phase as a decode from the first frame. The output matches the continuous decode sample for sample. The waveform, previews, and exports all read this way, so the zoomed-in waveform shows the same audio that a cut exports, and a cut late in a long mix doesn't wait for everything before it to decode.
+
+MPEG-1 files that can't be indexed keep decoding continuously from the first frame into temporary PCM. That covers free-format streams, a frame scan that stops before the end or a trailing tag, and frames that refer to bit reservoir data the decoder wouldn't have yet. MPEG-2 and MPEG-2.5 MP3s also stay on the continuous decode. The editor prepares MP3 previews on a worker, and short loops reuse a nearby window in memory.
 
 Run the boundary regression with the Release test executable built and FFmpeg available.
 
@@ -111,7 +113,7 @@ Run the boundary regression with the Release test executable built and FFmpeg av
 .\tests\Test-Mp3PreviewAccuracy.ps1
 ```
 
-The test compares a one-shot preview, 4,096- and 4,097-frame loops, and their exported WAVs with a separate continuous decode. It tests the exact boundary and one sample on each side, including multiple loop passes.
+The test compares a one-shot preview, 4,096- and 4,097-frame loops, and their exported WAVs with a separate continuous decode. It tests the exact boundary and one sample on each side, including multiple loop passes. It also reads the opened track out of order at the same three positions, as the zoomed-in waveform does.
 
 ### MP3 batch export benchmark
 
@@ -129,7 +131,7 @@ The script generates a three-minute stereo MP3 at 44.1 kHz and 192 kbps. Use `-M
 | Ten 100 ms cuts near 177 seconds, median of 3 | 8.993 s | 0.746 s |
 | Seven overlapping, out-of-order cuts, one run | 3.250 s | 0.911 s |
 
-All 590,940 samples checked per build matched the continuous decode exactly. CrateSnip decodes standard-rate MP3s forward once per batch and keeps temporary PCM from the first requested start through the last requested end. It writes cuts in the requested order.
+All 590,940 samples checked per build matched the continuous decode exactly. These timings predate exact random access for indexed MP3s, which now read each cut directly without temporary PCM. MP3s that can't be indexed still decode forward once per batch and keep temporary PCM from the first requested start through the last requested end. CrateSnip writes cuts in the requested order.
 
 ### Short MP3 loop preview benchmark
 

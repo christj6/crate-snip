@@ -365,6 +365,33 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path)
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
 
+    // The zoomed-in waveform reads the track at arbitrary positions. Out-of-order reads must still
+    // match the continuous decode; JUCE's own MP3 seek can land a frame away.
+    int randomAccessMismatches = 0;
+    if (auto track = cratesnip::openAudioReader (formats, file))
+    {
+        for (const int start : { boundary + 1, boundary - 1, boundary })
+        {
+            juce::AudioBuffer<float> read (channels, longestCut);
+            if (! track->read (&read, 0, longestCut, start, true, true))
+            {
+                randomAccessMismatches += channels * longestCut;
+                continue;
+            }
+            for (int channel = 0; channel < channels; ++channel)
+                for (int frame = 0; frame < longestCut; ++frame)
+                    if (! (std::abs (read.getSample (channel, frame) - reference.getSample (channel, start - firstStart + frame)) <= tolerance))
+                        ++randomAccessMismatches;
+        }
+    }
+    else
+    {
+        randomAccessMismatches = 1;
+    }
+    if (randomAccessMismatches != 0)
+        std::cerr << "Out-of-order reads of the track differ from the continuous decode in "
+                  << randomAccessMismatches << " samples.\n";
+
     struct PreviewCase
     {
         int frames;
@@ -372,7 +399,7 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path)
     };
 
     juce::Array<juce::var> results;
-    bool everyCaseMatched = true;
+    bool everyCaseMatched = randomAccessMismatches == 0;
     for (const int start : { boundary - 1, boundary, boundary + 1 })
     {
         for (const auto mode : { PreviewCase { longestCut, false }, PreviewCase { 4096, true }, PreviewCase { 4097, true } })

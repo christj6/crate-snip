@@ -524,6 +524,61 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
     return Mp3FrameCount { { audioStart, position }, samples, first->sampleRate };
 }
 
+std::optional<Mp3FrameIndex> indexMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+                                            const std::atomic_bool* cancelled)
+{
+    juce::BufferedInputStream stream (source, 65536);
+    const auto end = stream.getTotalLength();
+    const auto first = readMp3Header (stream, firstFrame);
+    if (! first || first->isLowRate() || first->bytes > end - firstFrame)
+        return {};
+
+    const auto audioStart = hasXingHeader (stream, firstFrame, *first) ? firstFrame + first->bytes : firstFrame;
+    const auto tagStart = trailingTagsStart (stream, audioStart, end);
+
+    Mp3FrameIndex index;
+    index.sampleRate = first->sampleRate;
+    index.numChannels = first->mono ? 1u : 2u;
+
+    // Main data bytes that the decoder holds when it reaches the next frame.
+    juce::int64 reservoir = 0;
+    auto position = audioStart;
+    while (position <= end - 4 && position != tagStart)
+    {
+        if (cancelled != nullptr && cancelled->load())
+            return {};
+
+        if (! stream.setPosition (position))
+            return {};
+        const auto word = static_cast<juce::uint32> (stream.readIntBigEndian());
+        const auto header = parseMp3Header (word);
+        if (! header || header->isLowRate() || header->sampleRate != first->sampleRate
+            || header->mono != first->mono || header->bytes > end - position)
+            break;
+
+        // main_data_begin is the first nine bits of the side information.
+        const auto sideInfo = position + 4 + (header->hasCrc ? 2 : 0);
+        std::array<juce::uint8, 2> bits {};
+        if (! stream.setPosition (sideInfo) || ! readExactly (stream, bits.data(), 2))
+            return {};
+        const auto mainDataBegin = static_cast<juce::int64> ((bits[0] << 1) | (bits[1] >> 7));
+        if (mainDataBegin > reservoir)
+            return {};
+
+        if (index.offsets.empty())
+            index.firstHeader = word;
+        index.offsets.push_back (position);
+        reservoir = mainDataBegin + (position + header->bytes - (sideInfo + (header->xingOffset - 4)));
+        position += header->bytes;
+    }
+
+    if (index.offsets.empty() || (position != end && position != tagStart))
+        return {};
+
+    index.offsets.push_back (position);
+    return index;
+}
+
 juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader& reader,
                                         const std::optional<GaplessInfo>& info)
 {

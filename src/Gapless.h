@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <optional>
+#include <vector>
 
 namespace cratesnip
 {
@@ -48,6 +49,28 @@ std::optional<Mp3Start> findMp3Start (juce::InputStream&);
 
 /** Counts complete audio frames. MPEG-1 files with a Xing/Info header use the native reader's length. */
 std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+                                            const std::atomic_bool* cancelled);
+
+/** Where each audio frame of an MPEG-1 Layer III stream starts, for exact random access. */
+struct Mp3FrameIndex
+{
+    static constexpr int samplesPerFrame = 1152;
+
+    /** One byte offset per audio frame, followed by the end of the last frame. */
+    std::vector<juce::int64> offsets;
+    juce::uint32 firstHeader = 0;
+    int sampleRate = 0;
+    unsigned numChannels = 0;
+
+    juce::int64 numFrames() const { return offsets.empty() ? 0 : static_cast<juce::int64> (offsets.size()) - 1; }
+    juce::int64 numSamples() const { return numFrames() * samplesPerFrame; }
+};
+
+/** Indexes the audio frames of a standard-rate (MPEG-1) stream, skipping a Xing/Info frame. Returns nothing
+    for low-rate streams, free-format or damaged streams, a frame scan that stops short of the end or a
+    trailing tag, or bit reservoir references that a decoder starting at the first frame couldn't satisfy.
+*/
+std::optional<Mp3FrameIndex> indexMp3Frames (juce::InputStream&, juce::int64 firstFrame,
                                             const std::atomic_bool* cancelled);
 
 /** Gives the playable interval in the raw reader's frame coordinates. */
