@@ -3,6 +3,7 @@
 #include "FlacExport.h"
 #include "Gapless.h"
 #include "Mp3FrameReader.h"
+#include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -444,7 +445,19 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
 std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_ptr<juce::AudioFormatReader> reader,
                                                                   FrameRange region, bool looping)
 {
-    auto section = makeRegionReader (std::move (reader), region);
+    if (reader == nullptr)
+        return {};
+
+    // Preview plays in stereo. Mix every speaker in rather than playing only the first two channels.
+    // FLAC readers report JUCE's canonical layout, so use FLAC's standard channel order instead.
+   #if JUCE_USE_FLAC
+    const auto isFlac = reader->getFormatName() == juce::FlacAudioFormat().getFormatName();
+   #else
+    constexpr auto isFlac = false;
+   #endif
+    const auto layout = isFlac ? juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels))
+                               : reader->getChannelLayout();
+    auto section = downmixToStereo (makeRegionReader (std::move (reader), region), layout);
     if (section == nullptr)
         return {};
 

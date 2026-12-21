@@ -1,6 +1,7 @@
 #include "RegionAudio.h"
 #include "Gapless.h"
 #include "Mp3PreviewLoader.h"
+#include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -110,6 +111,20 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     juce::AudioBuffer<float> audition (previewChannels, count);
     preview.source->getNextAudioBlock ({ &audition, 0, count });
 
+    // Preview mixes three or more channels to stereo. FLAC uses its standard channel order.
+    auto expectedPreview = decoded;
+    if (channels > 2)
+    {
+        const auto layout = reader->getFormatName() == "FLAC file" ? juce::AudioChannelSet::discreteChannels (channels)
+                                                                   : reader->getChannelLayout();
+        const auto gains = cratesnip::stereoDownmixGains (layout, channels);
+        expectedPreview.setSize (2, count);
+        expectedPreview.clear();
+        for (int output = 0; output < 2; ++output)
+            for (int channel = 0; channel < channels; ++channel)
+                expectedPreview.addFrom (output, 0, decoded, channel, 0, count, gains[static_cast<size_t> (channel)][static_cast<size_t> (output)]);
+    }
+
     juce::TemporaryFile output (".wav");
     const auto saved = cratesnip::exportRegions (file, *version, { { cut, output.getFile().getFileName(), {} } },
                                                 output.getFile().getParentDirectory());
@@ -141,7 +156,7 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
         {
             const auto sample = decoded.getSample (channel, frame);
             if (previewMismatch.isEmpty() && channel < previewChannels
-                && ! (std::abs (audition.getSample (channel, frame) - sample) <= tolerance))
+                && ! (std::abs (audition.getSample (channel, frame) - expectedPreview.getSample (channel, frame)) <= tolerance))
                 previewMismatch = "Preview channel " + juce::String (channel + 1)
                                 + " differed from the reference at frame " + juce::String (start + frame) + ".";
 
