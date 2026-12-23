@@ -38,8 +38,6 @@ target_sources(CrateSnip
         src/RegionAudio.h
         src/StereoDownmix.cpp
         src/StereoDownmix.h
-        src/Mp3FrameReader.cpp
-        src/Mp3FrameReader.h
         src/Mp3PreviewLoader.cpp
         src/Mp3PreviewLoader.h
         src/WaveformView.cpp
@@ -74,7 +72,6 @@ if(CRATE_SNIP_BUILD_TESTS)
             src/LaunchRequest.cpp
             src/RegionAudio.cpp
             src/StereoDownmix.cpp
-            src/Mp3FrameReader.cpp
             src/Mp3PreviewLoader.cpp
             src/WaveformView.cpp
             tests/AacAudioTests.cpp

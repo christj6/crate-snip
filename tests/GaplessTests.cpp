@@ -327,55 +327,6 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
     const auto lowMixed = count (join ({ frames (mpeg2Stereo, 5), frames (mpeg2Mono, 5) }), 0);
     check (lowMixed && lowMixed->samples == 10 * 576, "MPEG-2 frames count across a stereo and mono switch");
 
-    // indexMp3Frames
-    const auto index = [] (const juce::MemoryBlock& data, juce::int64 firstFrame, const std::atomic_bool* cancel = nullptr)
-    {
-        juce::MemoryInputStream stream (data, false);
-        return cratesnip::indexMp3Frames (stream, firstFrame, cancel);
-    };
-    const auto withMainDataBegin = [] (juce::MemoryBlock data, int frame, int mainDataBegin)
-    {
-        auto* bytes = static_cast<juce::uint8*> (data.getData()) + frame * 417;
-        bytes[4] = static_cast<juce::uint8> (mainDataBegin >> 1);
-        bytes[5] = static_cast<juce::uint8> ((mainDataBegin & 1) << 7);
-        return data;
-    };
-
-    const auto indexed = index (afterTag, 26);
-    check (indexed && indexed->numFrames() == 10 && indexed->numSamples() == 11520
-           && indexed->offsets.front() == 26 && indexed->offsets[1] == 26 + 417
-           && indexed->offsets.back() == 26 + plainEnd && indexed->firstHeader == mpeg1Stereo
-           && indexed->sampleRate == 44100 && indexed->numChannels == 2,
-           "the index records where each of ten MPEG-1 frames starts and where the last ends");
-    const auto indexedXing = index (xingFirst, 0);
-    check (indexedXing && indexedXing->numFrames() == 10 && indexedXing->offsets.front() == 417,
-           "the index skips the Xing/Info frame");
-    const auto indexedPadding = index (padded, 0);
-    check (indexedPadding && indexedPadding->offsets[4] - indexedPadding->offsets[3] == 418,
-           "the index follows padded frames");
-    const auto indexedMono = index (frames (mpeg1Mono, 3), 0);
-    check (indexedMono && indexedMono->numChannels == 1, "the index records a mono stream");
-    for (const auto withHeader : { false, true })
-    {
-        const auto indexedApe = index (join ({ plain, apeTag (title, withHeader), id3v1() }), 0);
-        check (indexedApe && indexedApe->numFrames() == 10 && indexedApe->offsets.back() == plainEnd,
-               "the index ends where the trailing tags start");
-    }
-    check (! index (truncated, 0), "a truncated last MPEG-1 frame isn't indexed");
-    check (! index (join ({ plain, juce::MemoryBlock (64, true) }), 0), "unrecognised trailing data isn't indexed");
-    check (! index (join ({ frames (mpeg1Stereo, 5), frames (mpeg1Mono, 5) }), 0),
-           "a switch between stereo and mono isn't indexed");
-    check (! index (lowRate, 0), "a low-rate stream isn't indexed");
-    check (! index (plain, 1), "a first frame offset that isn't a header isn't indexed");
-
-    // The decoder starts with an empty bit reservoir. Each 417-byte stereo frame adds 381 bytes of main data.
-    check (! index (withMainDataBegin (plain, 0, 1), 0), "a first frame that borrows main data isn't indexed");
-    check (index (withMainDataBegin (withMainDataBegin (plain, 1, 381), 2, 511), 0).has_value(),
-           "frames can borrow the main data held in the bit reservoir");
-    check (! index (withMainDataBegin (plain, 1, 382), 0), "borrowing more main data than the reservoir holds isn't indexed");
-    const std::atomic_bool cancelIndex { true };
-    check (! index (plain, 0, &cancelIndex), "a cancelled index returns nothing");
-
     // Failure handling
     check (! count (plain, 1), "a first frame offset that isn't a header counts nothing");
     check (! count (frames (layer2Stereo, 10), 0), "a Layer II stream counts nothing");

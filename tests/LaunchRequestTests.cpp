@@ -121,7 +121,7 @@ int runFoobarTestEndpoint (const juce::String& name, std::uint64_t cookie);
 int probeAudioFormats (const juce::StringArray& files, const juce::String& referencePath = {});
 int probeOnsets (const juce::StringArray& files);
 int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
-int probeMp3PreviewAccuracy (const juce::String& mp3Path);
+int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd);
 int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations);
 int benchmarkMp3Loops (const juce::String& mp3Path, int iterations);
 
@@ -133,12 +133,13 @@ int wmain (int argc, wchar_t* argv[])
 
     if (command == "--probe-mp3-preview-accuracy")
     {
-        if (argc != 3)
+        const auto nearEnd = argc == 4 && juce::String (argv[3]) == "--near-end";
+        if (argc != 3 && ! nearEnd)
         {
-            std::cerr << "Specify an MP3 fixture.\n";
+            std::cerr << "Specify an MP3 fixture with an optional --near-end flag.\n";
             return 1;
         }
-        return probeMp3PreviewAccuracy (argv[2]);
+        return probeMp3PreviewAccuracy (argv[2], nearEnd);
     }
 
     if (command == "--benchmark-mp3-loops")

@@ -2,6 +2,8 @@
 
 #include "RegionAudio.h"
 
+#include <span>
+
 namespace cratesnip
 {
 
@@ -26,10 +28,13 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
                                                                const SourceVersion&,
                                                                const std::atomic_bool* cancelled);
 
-// Decode from raw frame zero and cache only the specified window of samples.
-std::unique_ptr<juce::AudioFormatReader> cacheSequentialAudio (juce::AudioFormatReader&, FrameRange,
-                                                              const SourceFileAccess&, const SourceVersion&,
-                                                              const std::atomic_bool* cancelled);
+struct Mp3FrameIndex;
+
+// Pack ordered, disjoint raw sample ranges into one PCM stream, using the compressed index when available.
+std::unique_ptr<juce::AudioFormatReader> cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader& reader,
+                                                      SourceFileAccess& source, const SourceVersion& version,
+                                                      std::span<const FrameRange> wanted, const Mp3FrameIndex* index,
+                                                      const std::atomic_bool* cancelled);
 
 // Decode indexed low-rate MP3 frames without JUCE's 1152-sample seek assumption.
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&,

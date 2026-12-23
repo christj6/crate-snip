@@ -2,7 +2,7 @@
 
 ## Performance issues
 
-- **Re-measure MP3 preview and export on Windows.** Indexed MP3s now read each cut directly instead of decoding from the start of the file. On Linux, a 30-second cut 59 minutes into an hour-long 320 kbps MP3 took about 50 ms to decode, compared with 5.7 s from the start. Rerun the batch export and loop benchmarks and update their tables. [Exact MP3 reads](../src/Mp3FrameReader.cpp)
+- **Check responsiveness when editing longer MP3 loops.** The old seek-based path took 704–915 ms to attach a 4,097-frame loop at 177 seconds into a three-minute MP3. Decoding now runs on the preview worker. Transport attachment still waits for PCM read-ahead. Measure late-loop attachment and verify that playback follows the latest drag across the 4,096-frame boundary. [Preview setup](../src/EditorComponent.cpp#L510)
 
 ## Test coverage
 

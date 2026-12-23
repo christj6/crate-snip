@@ -485,18 +485,30 @@ std::optional<Mp3Start> findMp3Start (juce::InputStream& source)
     return {};
 }
 
-std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
-                                            const std::atomic_bool* cancelled)
+namespace
+{
+
+std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+                                           const std::atomic_bool* cancelled, Mp3FrameIndex* index)
 {
     juce::BufferedInputStream stream (source, 65536);
     const auto end = stream.getTotalLength();
+    if (firstFrame < 0 || firstFrame >= end)
+        return {};
+
     const auto first = readMp3Header (stream, firstFrame);
-    if (! first || first->bytes > end - firstFrame)
+    if (! first || first->bytes > end - firstFrame || (index != nullptr && first->isLowRate()))
         return {};
 
     const auto tagged = hasXingHeader (stream, firstFrame, *first);
     if (tagged && ! first->isLowRate())
-        return {}; // JUCE uses the Xing/Info duration for MPEG-1.
+    {
+        // The native reader finds the tag without a CRC shift and skips its unpadded size.
+        // Leave unusual tag frames with the existing decode path.
+        if (index == nullptr || first->hasCrc || ! stream.setPosition (firstFrame + 2)
+            || (stream.readByte() & 2) != 0)
+            return {};
+    }
 
     // Xing/Info is a metadata packet and contributes no decoded audio frames.
     const auto audioStart = tagged ? firstFrame + first->bytes : firstFrame;
@@ -512,6 +524,21 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
         if (! header || header->sampleRate != first->sampleRate || header->bytes > end - position
             || (! first->isLowRate() && header->mono != first->mono))
             break;
+
+        if (index != nullptr)
+        {
+            if (index->offsets.empty())
+            {
+                // A partial stream can begin with a missing reservoir. Then JUCE's first PCM frame
+                // need not correspond to the first compressed frame, so the index cannot map it.
+                std::array<juce::uint8, 2> sideInfo {};
+                if (! stream.setPosition (position + (header->hasCrc ? 6 : 4))
+                    || ! readExactly (stream, sideInfo.data(), static_cast<int> (sideInfo.size()))
+                    || sideInfo[0] != 0 || (sideInfo[1] & 0x80) != 0)
+                    return {};
+            }
+            index->offsets.push_back (position);
+        }
         position += header->bytes;
         samples += first->samplesPerFrame;
     }
@@ -521,62 +548,275 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
     // Do not replace the native length with a partial count after a discontinuity.
     if (! first->isLowRate() && position != end && position != tagStart)
         return {};
+    if (index != nullptr)
+        index->tagged = tagged;
     return Mp3FrameCount { { audioStart, position }, samples, first->sampleRate };
 }
 
-std::optional<Mp3FrameIndex> indexMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
-                                            const std::atomic_bool* cancelled)
+class PrimedMp3Stream final : public juce::InputStream
 {
-    juce::BufferedInputStream stream (source, 65536);
-    const auto end = stream.getTotalLength();
-    const auto first = readMp3Header (stream, firstFrame);
-    if (! first || first->isLowRate() || first->bytes > end - firstFrame)
-        return {};
-
-    const auto audioStart = hasXingHeader (stream, firstFrame, *first) ? firstFrame + first->bytes : firstFrame;
-    const auto tagStart = trailingTagsStart (stream, audioStart, end);
-
-    Mp3FrameIndex index;
-    index.sampleRate = first->sampleRate;
-    index.numChannels = first->mono ? 1u : 2u;
-
-    // Main data bytes that the decoder holds when it reaches the next frame.
-    juce::int64 reservoir = 0;
-    auto position = audioStart;
-    while (position <= end - 4 && position != tagStart)
+public:
+    PrimedMp3Stream (juce::InputStream& input, std::vector<juce::uint8> silentFrame,
+                      juce::Range<juce::int64> audioBytes)
+        : source (input), prefix (std::move (silentFrame)), audio (audioBytes)
     {
-        if (cancelled != nullptr && cancelled->load())
-            return {};
-
-        if (! stream.setPosition (position))
-            return {};
-        const auto word = static_cast<juce::uint32> (stream.readIntBigEndian());
-        const auto header = parseMp3Header (word);
-        if (! header || header->isLowRate() || header->sampleRate != first->sampleRate
-            || header->mono != first->mono || header->bytes > end - position)
-            break;
-
-        // main_data_begin is the first nine bits of the side information.
-        const auto sideInfo = position + 4 + (header->hasCrc ? 2 : 0);
-        std::array<juce::uint8, 2> bits {};
-        if (! stream.setPosition (sideInfo) || ! readExactly (stream, bits.data(), 2))
-            return {};
-        const auto mainDataBegin = static_cast<juce::int64> ((bits[0] << 1) | (bits[1] >> 7));
-        if (mainDataBegin > reservoir)
-            return {};
-
-        if (index.offsets.empty())
-            index.firstHeader = word;
-        index.offsets.push_back (position);
-        reservoir = mainDataBegin + (position + header->bytes - (sideInfo + (header->xingOffset - 4)));
-        position += header->bytes;
     }
 
-    if (index.offsets.empty() || (position != end && position != tagStart))
+    juce::int64 getTotalLength() override { return static_cast<juce::int64> (prefix.size()) + audio.getLength(); }
+    juce::int64 getPosition() override { return position; }
+    bool isExhausted() override { return position >= getTotalLength(); }
+
+    bool setPosition (juce::int64 newPosition) override
+    {
+        if (newPosition < 0 || newPosition > getTotalLength())
+            return false;
+        position = newPosition;
+        return true;
+    }
+
+    int read (void* destination, int maxBytes) override
+    {
+        const auto bytes = static_cast<int> (juce::jmin (static_cast<juce::int64> (maxBytes), getTotalLength() - position));
+        if (bytes <= 0)
+            return 0;
+
+        const auto prefixSize = static_cast<juce::int64> (prefix.size());
+        const auto prefixBytes = static_cast<int> (juce::jlimit (juce::int64 { 0 }, static_cast<juce::int64> (bytes),
+                                                                prefixSize - position));
+        auto* output = static_cast<juce::uint8*> (destination);
+        if (prefixBytes > 0)
+        {
+            std::memcpy (output, prefix.data() + static_cast<size_t> (position), static_cast<size_t> (prefixBytes));
+            position += prefixBytes;
+        }
+
+        if (prefixBytes == bytes || ! source.setPosition (audio.getStart() + (position - prefixSize)))
+            return prefixBytes;
+
+        const auto fromSource = juce::jmax (0, source.read (output + prefixBytes, bytes - prefixBytes));
+        position += fromSource;
+        return prefixBytes + fromSource;
+    }
+
+private:
+    juce::InputStream& source;
+    const std::vector<juce::uint8> prefix;
+    const juce::Range<juce::int64> audio;
+    juce::int64 position = 0;
+};
+
+bool fillMp3Reservoir (juce::InputStream& source, const std::vector<juce::int64>& offsets,
+                        size_t frame, juce::uint8* destination, int remaining)
+{
+    while (remaining > 0 && frame > 0)
+    {
+        const auto end = offsets[frame];
+        const auto start = offsets[--frame];
+        const auto header = readMp3Header (source, start);
+        if (! header || header->bytes != end - start)
+            return false;
+
+        // Headers, side information, and CRCs do not contribute to the bit reservoir.
+        const auto available = header->bytes - header->xingOffset - (header->hasCrc ? 2 : 0);
+        if (available <= 0)
+            return false;
+
+        const auto copies = juce::jmin (available, remaining);
+        destination -= copies;
+        if (! source.setPosition (end - copies) || ! readExactly (source, destination, copies))
+            return false;
+        remaining -= copies;
+    }
+    return remaining == 0;
+}
+
+std::optional<PrimedMp3Reader> createMp3WindowReader (juce::AudioFormat& format,
+                                                       std::unique_ptr<juce::InputStream> input,
+                                                       const Mp3Header& header, juce::int64 rawStart,
+                                                       juce::int64 totalSamples)
+{
+    auto reader = std::unique_ptr<juce::AudioFormatReader> (format.createReaderFor (input.get(), false));
+    if (reader == nullptr)
+        return {};
+    input.release();
+    if (reader->sampleRate != header.sampleRate || reader->numChannels != (header.mono ? 1u : 2u))
         return {};
 
-    index.offsets.push_back (position);
-    return index;
+    reader->lengthInSamples = totalSamples - rawStart;
+    return PrimedMp3Reader { std::move (reader), rawStart };
+}
+
+} // namespace
+
+std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+                                            const std::atomic_bool* cancelled)
+{
+    return scanMp3Frames (source, firstFrame, cancelled, nullptr);
+}
+
+std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+                                                    const std::atomic_bool* cancelled)
+{
+    Mp3FrameIndex index {};
+    if (const auto audio = scanMp3Frames (source, firstFrame, cancelled, &index))
+    {
+        index.audio = *audio;
+        return index;
+    }
+    return {};
+}
+
+std::optional<PrimedMp3Reader> openPrimedMp3Reader (juce::AudioFormat& format, juce::InputStream& source,
+                                                   const Mp3FrameIndex& index, juce::int64 rawCutStart)
+{
+    constexpr int samplesPerFrame = 1152;
+    constexpr int reservoirBytes = 511;
+    constexpr int warmupFrames = 4;
+    const auto cutFrame = rawCutStart / samplesPerFrame;
+    if (rawCutStart < 0 || rawCutStart >= index.audio.samples)
+        return {};
+
+    if (cutFrame <= warmupFrames)
+    {
+        // A cut near zero can use a fresh forward decode of the original stream.
+        if (const auto header = readMp3Header (source, index.audio.bytes.getStart()))
+        {
+            auto input = std::make_unique<juce::SubregionStream> (&source, 0, source.getTotalLength(), false);
+            return createMp3WindowReader (format, std::move (input), *header, 0, index.audio.samples);
+        }
+        return {};
+    }
+
+    // The silent predecessor advances JUCE's synthesis ring once. Pick the same
+    // ring phase as a continuous decode and warm up with four genuine frames.
+    const auto anchor = 1 + (cutFrame - warmupFrames - 1) / 4 * 4;
+    if (static_cast<juce::uint64> (anchor) >= index.offsets.size())
+        return {};
+    const auto frame = static_cast<size_t> (anchor);
+    const auto offset = index.offsets[frame];
+    if (! source.setPosition (offset))
+        return {};
+    const auto rawHeader = static_cast<juce::uint32> (source.readIntBigEndian());
+
+    // Keep version, rate and channels. Use the maximum bitrate with no CRC
+    // or padding; zero side information emits silence and loads the payload.
+    const auto silentHeader = (rawHeader & ~(0xf000u | 0x0200u)) | 0xe000u | 0x10000u;
+    const auto header = parseMp3Header (silentHeader);
+    if (! header || header->isLowRate() || header->sampleRate != index.audio.sampleRate
+        || header->bytes - header->xingOffset < reservoirBytes)
+        return {};
+
+    std::vector<juce::uint8> prefix (static_cast<size_t> (header->bytes));
+    for (size_t i = 0; i < 4; ++i)
+        prefix[i] = static_cast<juce::uint8> (silentHeader >> (24u - 8u * i));
+    if (! fillMp3Reservoir (source, index.offsets, frame, prefix.data() + prefix.size(), reservoirBytes))
+        return {};
+
+    const auto audioBytes = juce::Range<juce::int64> (offset, index.audio.bytes.getEnd());
+    if (audioBytes.getLength() > std::numeric_limits<juce::int64>::max() - header->bytes)
+        return {};
+    auto input = std::make_unique<PrimedMp3Stream> (source, std::move (prefix), audioBytes);
+    const auto rawStart = (anchor - 1) * samplesPerFrame;
+    return createMp3WindowReader (format, std::move (input), *header, rawStart, index.audio.samples);
+}
+
+namespace
+{
+
+#if JUCE_USE_MP3AUDIOFORMAT
+class RandomAccessMp3Reader final : public juce::AudioFormatReader
+{
+public:
+    RandomAccessMp3Reader (std::unique_ptr<juce::InputStream> source, std::shared_ptr<const Mp3FrameIndex> frames,
+                           unsigned channels)
+        : AudioFormatReader (nullptr, juce::MP3AudioFormat().getFormatName()),
+          file (std::move (source)), index (std::move (frames))
+    {
+        sampleRate = index->audio.sampleRate;
+        numChannels = channels;
+        lengthInSamples = index->audio.samples;
+        bitsPerSample = 32;
+        usesFloatingPointData = true;
+    }
+
+    bool readSamples (int* const* destination, int destinationChannels, int offset,
+                      juce::int64 start, int count) override
+    {
+        clearSamplesBeyondAvailableLength (destination, destinationChannels, offset, start, count, lengthInSamples);
+        if (count <= 0)
+            return true;
+
+        if ((decoder == nullptr || start != position) && ! startAt (start))
+            return false;
+
+        // Keep the decoder's positions sequential so JUCE never seeks.
+        if (! decoder->readSamples (destination, destinationChannels, offset, start - decoderStart, count))
+        {
+            decoder.reset();
+            return false;
+        }
+        position = start + count;
+        return true;
+    }
+
+private:
+    bool startAt (juce::int64 start)
+    {
+        decoder.reset();
+        auto primed = openPrimedMp3Reader (format, *file, *index, start);
+        if (! primed || primed->rawStart > start)
+        {
+            // Priming needs 511 reservoir bytes before the anchor, which the first frames of a
+            // low-bitrate file may not hold. A decode from the beginning is always exact.
+            primed = openPrimedMp3Reader (format, *file, *index, 0);
+            if (! primed || primed->rawStart != 0)
+                return false;
+        }
+
+        decoder = std::move (primed->reader);
+        decoderStart = position = primed->rawStart;
+
+        // Decode the preroll from the decoder's position zero and discard it.
+        juce::AudioBuffer<float> scratch (static_cast<int> (numChannels), 4096);
+        while (position < start)
+        {
+            const auto count = static_cast<int> (juce::jmin (start - position, static_cast<juce::int64> (scratch.getNumSamples())));
+            if (! decoder->readSamples (reinterpret_cast<int* const*> (scratch.getArrayOfWritePointers()),
+                                        static_cast<int> (numChannels), 0, position - decoderStart, count))
+            {
+                decoder.reset();
+                return false;
+            }
+            position += count;
+        }
+        return true;
+    }
+
+    juce::MP3AudioFormat format;
+    std::unique_ptr<juce::InputStream> file;
+    const std::shared_ptr<const Mp3FrameIndex> index;
+    std::unique_ptr<juce::AudioFormatReader> decoder;
+    juce::int64 decoderStart = 0; // Raw position of the decoder's first sample.
+    juce::int64 position = 0;     // Raw position the decoder delivers next.
+};
+#endif
+
+} // namespace
+
+std::unique_ptr<juce::AudioFormatReader> openRandomAccessMp3Reader (std::unique_ptr<juce::InputStream>& source,
+                                                                   std::shared_ptr<const Mp3FrameIndex> index)
+{
+   #if JUCE_USE_MP3AUDIOFORMAT
+    if (source == nullptr || index == nullptr || index->offsets.empty() || index->audio.samples <= 0)
+        return {};
+    const auto header = readMp3Header (*source, index->offsets.front());
+    if (! header || header->isLowRate() || header->sampleRate != index->audio.sampleRate)
+        return {};
+    return std::make_unique<RandomAccessMp3Reader> (std::move (source), std::move (index), header->mono ? 1u : 2u);
+   #else
+    juce::ignoreUnused (source, index);
+    return {};
+   #endif
 }
 
 juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader& reader,

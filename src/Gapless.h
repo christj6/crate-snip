@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -51,27 +52,34 @@ std::optional<Mp3Start> findMp3Start (juce::InputStream&);
 std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
                                             const std::atomic_bool* cancelled);
 
-/** Where each audio frame of an MPEG-1 Layer III stream starts, for exact random access. */
 struct Mp3FrameIndex
 {
-    static constexpr int samplesPerFrame = 1152;
-
-    /** One byte offset per audio frame, followed by the end of the last frame. */
+    Mp3FrameCount audio;
     std::vector<juce::int64> offsets;
-    juce::uint32 firstHeader = 0;
-    int sampleRate = 0;
-    unsigned numChannels = 0;
-
-    juce::int64 numFrames() const { return offsets.empty() ? 0 : static_cast<juce::int64> (offsets.size()) - 1; }
-    juce::int64 numSamples() const { return numFrames() * samplesPerFrame; }
+    bool tagged;
 };
 
-/** Indexes the audio frames of a standard-rate (MPEG-1) stream, skipping a Xing/Info frame. Returns nothing
-    for low-rate streams, free-format or damaged streams, a frame scan that stops short of the end or a
-    trailing tag, or bit reservoir references that a decoder starting at the first frame couldn't satisfy.
+/** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags. */
+std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+                                                    const std::atomic_bool* cancelled);
+
+struct PrimedMp3Reader
+{
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    juce::int64 rawStart;
+};
+
+/** Opens a forward-only decode near the cut. The caller retains ownership of the source stream. */
+std::optional<PrimedMp3Reader> openPrimedMp3Reader (juce::AudioFormat&, juce::InputStream&,
+                                                   const Mp3FrameIndex&, juce::int64 rawCutStart);
+
+/** Reads an indexed standard-rate MP3 at any position with the same samples as a continuous decode.
+    JUCE's own seek can land a frame (1,152 samples) away, which shifted the zoomed-in waveform. A read at
+    a new position opens a primed decode near it, and reads at increasing positions continue that decode.
+    The reader takes the stream on success and leaves it with the caller otherwise.
 */
-std::optional<Mp3FrameIndex> indexMp3Frames (juce::InputStream&, juce::int64 firstFrame,
-                                            const std::atomic_bool* cancelled);
+std::unique_ptr<juce::AudioFormatReader> openRandomAccessMp3Reader (std::unique_ptr<juce::InputStream>&,
+                                                                   std::shared_ptr<const Mp3FrameIndex>);
 
 /** Gives the playable interval in the raw reader's frame coordinates. */
 juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader&, const std::optional<GaplessInfo>&);
