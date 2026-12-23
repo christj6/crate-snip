@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <optional>
+#include <vector>
 
 namespace cratesnip
 {
@@ -49,6 +50,27 @@ std::optional<Mp3Start> findMp3Start (juce::InputStream&);
 /** Counts complete audio frames. MPEG-1 files with a Xing/Info header use the native reader's length. */
 std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
                                             const std::atomic_bool* cancelled);
+
+struct Mp3FrameIndex
+{
+    Mp3FrameCount audio;
+    std::vector<juce::int64> offsets;
+    bool tagged;
+};
+
+/** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags. */
+std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+                                                    const std::atomic_bool* cancelled);
+
+struct PrimedMp3Reader
+{
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    juce::int64 rawStart;
+};
+
+/** Opens a forward-only decode near the cut. The caller retains ownership of the source stream. */
+std::optional<PrimedMp3Reader> openPrimedMp3Reader (juce::AudioFormat&, juce::InputStream&,
+                                                   const Mp3FrameIndex&, juce::int64 rawCutStart);
 
 /** Gives the playable interval in the raw reader's frame coordinates. */
 juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader&, const std::optional<GaplessInfo>&);

@@ -103,7 +103,7 @@ Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe com
 
 ### MP3 preview alignment
 
-MP3 preview and export both decode continuously to keep cuts aligned at encoded frame boundaries. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
+For standard-rate MP3s with a complete frame index, preview and export start near the cut with a short preroll that restores the decoder's bit reservoir and synthesis state. They decode forward from that point to keep cuts aligned at encoded frame boundaries. CrateSnip falls back to continuous decoding when the stream cannot be indexed. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
 
 Run the boundary regression with the Release test executable built and FFmpeg available.
 
@@ -129,7 +129,9 @@ The script generates a three-minute stereo MP3 at 44.1 kHz and 192 kbps. Use `-M
 | Ten 100 ms cuts near 177 seconds, median of 3 | 8.993 s | 0.746 s |
 | Seven overlapping, out-of-order cuts, one run | 3.250 s | 0.911 s |
 
-All 590,940 samples checked per build matched the continuous decode exactly. CrateSnip decodes standard-rate MP3s forward once per batch and keeps temporary PCM from the first requested start through the last requested end. It writes cuts in the requested order.
+All 590,940 samples checked per build matched the continuous decode exactly. The current exporter packs the selected ranges into temporary PCM, sharing audio for overlapping cuts and skipping storage for the gaps between them. It writes cuts in the requested order.
+
+On a generated ten-minute stereo MP3 at 44.1 kHz and 128 kbps, the median time for ten cuts near the end fell from about 1.73 s to 0.11 s. All exported samples matched a continuous decode. On the same file, the first late preview prepared in about 17 ms, including the index scan. Use `Test-Mp3PreviewAccuracy.ps1 -NearEnd -Mp3Path <file>` to measure preparation time and check preview and WAV samples near a late encoded frame boundary.
 
 ### Short MP3 loop preview benchmark
 

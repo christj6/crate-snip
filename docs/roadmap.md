@@ -3,7 +3,6 @@
 ## Performance issues
 
 - **Check responsiveness when editing longer MP3 loops.** The old seek-based path took 704–915 ms to attach a 4,097-frame loop at 177 seconds into a three-minute MP3. Decoding now runs on the preview worker. Transport attachment still waits for PCM read-ahead. Measure late-loop attachment and verify that playback follows the latest drag across the 4,096-frame boundary. [Preview setup](../src/EditorComponent.cpp#L510)
-- **Reduce temporary storage for widely spaced MP3 cuts.** Two cuts an hour apart at 44.1 kHz stereo can require about 1.27 GB of temporary PCM because the exporter caches the span between them. Measure scratch usage for sparse cuts and verify that overlap and export order still match a continuous decode. [Batch cache range](../src/RegionAudio.cpp#L432)
 
 ## Test coverage
 

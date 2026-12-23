@@ -10,10 +10,12 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <cwchar>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <string>
 
@@ -592,19 +594,71 @@ private:
 struct Mp3ReadWindow
 {
     std::span<const Region> cuts;
-    FrameRange cachedFrames {};
+    std::vector<FrameRange> cachedFrames;
     juce::int64 padding = 0;
+
+    std::optional<FrameRange> rangeInReader (FrameRange range) const
+    {
+        if (cachedFrames.empty())
+            return range;
+
+        juce::int64 offset = 0;
+        for (const auto span : cachedFrames)
+        {
+            if (span.contains (range))
+                return range + (offset - span.getStart());
+            offset += span.getLength();
+        }
+        return {};
+    }
 };
 
 #if JUCE_USE_MP3AUDIOFORMAT
-FrameRange requestedSpan (std::span<const Region> cuts, juce::int64 length)
+std::vector<FrameRange> requestedSpans (const Mp3ReadWindow& request, juce::int64 length)
 {
     const FrameRange available { 0, length };
-    FrameRange span;
-    for (const auto& cut : cuts)
+    std::vector<FrameRange> spans;
+    for (const auto& cut : request.cuts)
         if (! cut.frames.isEmpty() && available.contains (cut.frames))
-            span = span.isEmpty() ? cut.frames : span.getUnionWith (cut.frames);
-    return span;
+            spans.push_back (padSpan (cut.frames, length, request.padding));
+
+    std::sort (spans.begin(), spans.end(), [] (FrameRange a, FrameRange b) { return a.getStart() < b.getStart(); });
+    size_t merged = 0;
+    for (const auto span : spans)
+    {
+        if (merged > 0 && span.getStart() <= spans[merged - 1].getEnd())
+            spans[merged - 1] = spans[merged - 1].getUnionWith (span);
+        else
+            spans[merged++] = span;
+    }
+    spans.resize (merged);
+    return spans;
+}
+
+std::shared_ptr<const Mp3FrameIndex> cachedMp3Index (SourceFileAccess& source, juce::int64 firstFrame,
+                                                    const SourceVersion& version, const std::atomic_bool* cancelled)
+{
+    // One editor process handles one track. The cache owns offsets only, never a file handle.
+    static std::mutex mutex;
+    static std::optional<SourceVersion> cachedVersion;
+    static std::shared_ptr<const Mp3FrameIndex> cachedIndex;
+    {
+        const std::lock_guard lock (mutex);
+        if (cachedVersion == version)
+            return cachedIndex;
+    }
+
+    auto scanned = indexStandardMp3Frames (source, firstFrame, cancelled);
+    if ((cancelled != nullptr && cancelled->load()) || source.version() != version)
+        return {};
+
+    auto index = scanned ? std::make_shared<const Mp3FrameIndex> (std::move (*scanned)) : nullptr;
+    {
+        const std::lock_guard lock (mutex);
+        cachedVersion = version;
+        cachedIndex = index;
+    }
+    return index;
 }
 #endif
 
@@ -631,6 +685,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
        #if JUCE_USE_MP3AUDIOFORMAT
         const auto nativeMp3 = dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr;
         std::optional<Mp3FrameCount> mp3Frames;
+        std::shared_ptr<const Mp3FrameIndex> mp3Index;
         if (nativeMp3)
         {
             if (const auto start = findMp3Start (*stream))
@@ -641,7 +696,14 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                         return trimToRealAudio (std::move (reader), gapless);
                     continue; // Leave Windows Media available when the native decoder fails to open.
                 }
-                mp3Frames = countMp3Frames (*stream, start->offset, cancelled);
+                // Avoid a whole-file header scan when the cuts are all near the beginning.
+                if (mp3Window != nullptr && std::any_of (mp3Window->cuts.begin(), mp3Window->cuts.end(),
+                                                         [] (const Region& cut) { return cut.frames.getStart() >= 5 * 48000; }))
+                    mp3Index = cachedMp3Index (*stream, start->offset, version, cancelled);
+                if (mp3Index == nullptr)
+                    mp3Frames = countMp3Frames (*stream, start->offset, cancelled);
+                else if (! mp3Index->tagged)
+                    mp3Frames = mp3Index->audio;
             }
             if ((cancelled != nullptr && cancelled->load()) || ! stream->setPosition (0))
                 break;
@@ -665,7 +727,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
         std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
         if (reader != nullptr)
         {
-            [[maybe_unused]] const auto* verifiedStream = stream.release(); // Owned by the reader.
+            [[maybe_unused]] auto* verifiedStream = stream.release(); // Owned by the reader.
             if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
             {
                 if (failure != nullptr)
@@ -724,15 +786,15 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             if (nativeMp3 && mp3Window != nullptr)
             {
                 const auto playable = realAudioRange (*reader, gapless);
-                const auto requested = requestedSpan (mp3Window->cuts, playable.getLength());
-                if (! requested.isEmpty())
+                mp3Window->cachedFrames = requestedSpans (*mp3Window, playable.getLength());
+                if (! mp3Window->cachedFrames.empty())
                 {
-                    const auto span = padSpan (requested, playable.getLength(), mp3Window->padding);
-                    // Use raw frame coordinates so the decode starts before gapless priming.
-                    auto pcm = cacheSequentialAudio (*reader, span + playable.getStart(), *verifiedStream, version, cancelled);
+                    auto raw = mp3Window->cachedFrames;
+                    for (auto& span : raw)
+                        span += playable.getStart();
+                    auto pcm = cacheMp3Audio (*format, *reader, *verifiedStream, version, raw, mp3Index.get(), cancelled);
                     if (pcm == nullptr && failure != nullptr)
                         *failure = { reader->getFormatName(), "Could not decode the selected MP3 audio." };
-                    mp3Window->cachedFrames = span;
                     return pcm;
                 }
             }
@@ -812,8 +874,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
         return previewFromLoopCache (std::move (loopCache), region);
 
     const std::array cuts { Region { region, {}, {} } };
-    // Use the same forward decode as export. Seeking directly into standard-rate MP3s
-    // can repeat the preceding encoded frame at a cut boundary.
+    // Use the same frame-aligned decode as export, including the window for short loop edits.
     Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0 };
     AudioOpenError failure;
     auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,
@@ -821,12 +882,12 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
 
-    const auto cachedStart = decoded.cachedFrames.getStart();
+    const auto cached = decoded.cachedFrames.empty() ? FrameRange() : decoded.cachedFrames.front();
+    const auto cachedStart = cached.getStart();
     const auto readerRegion = region - cachedStart;
     if (shortLoop && canReadRegion (reader.get(), readerRegion))
     {
-        const auto window = decoded.cachedFrames.isEmpty() ? padSpan (region, reader->lengthInSamples, loopContextFrames)
-                                                           : decoded.cachedFrames;
+        const auto window = cached.isEmpty() ? padSpan (region, reader->lengthInSamples, loopContextFrames) : cached;
         const auto count = static_cast<int> (window.getLength());
         const auto channels = static_cast<int> (reader->numChannels);
         auto pcm = std::make_shared<PreviewPcmWindow> (PreviewPcmWindow { *expectedVersion, window, reader->sampleRate,
@@ -1053,14 +1114,14 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
     {
         if (cancelled != nullptr && cancelled->load())
             break;
-        if (! batch.cachedFrames.isEmpty() && ! batch.cachedFrames.contains (region.frames))
+        const auto frames = batch.rangeInReader (region.frames);
+        if (! frames)
         {
             results.push_back ({ {}, unreadableRegion });
             continue;
         }
 
-        const auto frames = region.frames - batch.cachedFrames.getStart();
-        results.push_back (exportRegionFromReader (reader.get(), frames,
+        results.push_back (exportRegionFromReader (reader.get(), *frames,
                                                    folder.getChildFile (regionFilename (region)), cancelled));
     }
     return results;
