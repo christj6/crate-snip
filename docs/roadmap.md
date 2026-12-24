@@ -13,8 +13,8 @@ These cases need testing on Windows before treating them as confirmed bugs.
 
 ## Test coverage
 
-- **Use a continuous MP3 reference in the default format probe.** With a 364,220-frame mono MP3 at 44.1 kHz and 192 kbps, `--probe-formats` sought to frame 91,055 and incorrectly flagged both preview and export. Decode from the beginning for the reference. Verify the correct output passes and a deliberate one-frame shift still fails. [Reference read](../tests/AudioFormatProbe.cpp#L96-L107)
-- **Use an independent speaker layout in the default FLAC format probe.** The default probe can flag correct 6.1 and 7.1 WAV exports by comparing them with the source reader’s inferred layout. Check these files against the independent layout used by the reference probe. [Format probe](../tests/AudioFormatProbe.cpp#L144-L147)
+- **Use a continuous MP3 reference in the default format probe.** With a 364,220-frame mono MP3 at 44.1 kHz and 192 kbps, `--probe-formats` sought to frame 91,055 and incorrectly flagged both preview and export. Decode from the beginning for the reference. Verify the correct output passes and a deliberate one-frame shift still fails. [Reference read](../tests/AudioFormatProbe.cpp#L73-L84)
+- **Use an independent speaker layout in the default FLAC format probe.** The default probe can flag correct 6.1 and 7.1 WAV exports by comparing them with the source reader’s inferred layout. Check these files against the independent layout used by the reference probe. [Format probe](../tests/AudioFormatProbe.cpp#L121-L124)
 
 ## Current limitations
 

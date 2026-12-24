@@ -69,6 +69,12 @@ set(CRATE_SNIP_SOURCES
 
 target_sources(CrateSnip PRIVATE src/Main.cpp ${CRATE_SNIP_SOURCES})
 
+add_custom_target(CheckSourceSize
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSourceSize.cmake"
+    COMMENT "Checking CrateSnip source sizes"
+    VERBATIM)
+add_dependencies(CrateSnip CheckSourceSize)
+
 target_compile_definitions(CrateSnip
     PRIVATE
         JUCE_WEB_BROWSER=0
@@ -87,17 +93,27 @@ target_link_libraries(CrateSnip
 
 if(CRATE_SNIP_BUILD_TESTS)
     juce_add_console_app(CrateSnipTests PRODUCT_NAME "CrateSnipTests")
+    add_dependencies(CrateSnipTests CheckSourceSize)
 
     target_sources(CrateSnipTests
         PRIVATE
             ${CRATE_SNIP_SOURCES}
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
+            tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp
             tests/FoobarRemoteTests.cpp
+            tests/GaplessTestSupport.h
             tests/GaplessTests.cpp
             tests/LaunchRequestTests.cpp
+            tests/Mp3Benchmarks.cpp
+            tests/Mp3FrameTests.cpp
+            tests/Mp3PreviewProbe.cpp
+            tests/RegionAudioTestHelpers.h
             tests/RegionAudioTests.cpp
+            tests/RegionExportTests.cpp
+            tests/RegionPreviewTests.cpp
+            tests/SequentialCut.h
             tests/WaveformAlignmentProbe.cpp
             tests/WaveformViewTests.cpp)
 
