@@ -208,22 +208,22 @@ std::optional<juce::int64> findNextMp3Frame (juce::InputStream& stream, juce::in
     return {};
 }
 
-std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int64 firstFrameByteOffset,
                                            const std::atomic_bool* cancelled, Mp3FrameIndex* index,
                                            std::optional<juce::int64>* truncatedAt = nullptr)
 {
     juce::BufferedInputStream stream (source, 65536);
     const auto end = stream.getTotalLength();
-    if (firstFrame < 0 || firstFrame >= end)
+    if (firstFrameByteOffset < 0 || firstFrameByteOffset >= end)
         return {};
 
-    const auto first = readMp3Header (stream, firstFrame);
-    if (! first || first->frameBytes > end - firstFrame || (index != nullptr && first->isLowRate()))
+    const auto first = readMp3Header (stream, firstFrameByteOffset);
+    if (! first || first->frameBytes > end - firstFrameByteOffset || (index != nullptr && first->isLowRate()))
         return {};
 
-    const auto tagged = hasXingHeader (stream, firstFrame, *first);
+    const auto tagged = hasXingHeader (stream, firstFrameByteOffset, *first);
     // Xing/Info is a metadata packet and contributes no decoded audio frames.
-    const auto audioStart = tagged ? firstFrame + first->frameBytes : firstFrame;
+    const auto audioStart = tagged ? firstFrameByteOffset + first->frameBytes : firstFrameByteOffset;
     bool skipDamage = false;
     if (tagged && ! first->isLowRate())
     {
@@ -231,15 +231,15 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
         if (index != nullptr)
         {
             // Leave unusual tag frames with the existing decode path.
-            if (first->hasCrc || ! stream.setPosition (firstFrame + 2) || (stream.readByte() & 2) != 0)
+            if (first->hasCrc || ! stream.setPosition (firstFrameByteOffset + 2) || (stream.readByte() & 2) != 0)
                 return {};
         }
         else
         {
             auto unshifted = *first;
             unshifted.hasCrc = false;
-            if (! hasXingHeader (stream, firstFrame, unshifted)
-                || hasUsableXingCount (stream, firstFrame, *first, end - audioStart))
+            if (! hasXingHeader (stream, firstFrameByteOffset, unshifted)
+                || hasUsableXingCount (stream, firstFrameByteOffset, *first, end - audioStart))
                 return {};
             skipDamage = true;
         }
@@ -298,20 +298,20 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
 
 } // namespace
 
-std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::int64 firstFrameByteOffset,
                                             const std::atomic_bool* cancelled)
 {
-    return scanMp3Frames (source, firstFrame, cancelled, nullptr);
+    return scanMp3Frames (source, firstFrameByteOffset, cancelled, nullptr);
 }
 
-std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
+std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream& source, juce::int64 firstFrameByteOffset,
                                                     const std::atomic_bool* cancelled,
                                                     std::optional<juce::int64>* truncatedAt)
 {
     if (truncatedAt != nullptr)
         truncatedAt->reset();
     Mp3FrameIndex index {};
-    if (const auto audio = scanMp3Frames (source, firstFrame, cancelled, &index, truncatedAt))
+    if (const auto audio = scanMp3Frames (source, firstFrameByteOffset, cancelled, &index, truncatedAt))
     {
         index.audio = *audio;
         return index;

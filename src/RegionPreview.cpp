@@ -182,7 +182,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (auto preview = makePreviewSource (std::move (reader), readerRegion, looping))
         return { std::move (preview), {} };
 
-    return { {}, hasAacExtension (file) ? "Could not read the selected AAC region." : "Could not read the selected region." };
+    return { {}, hasAacCandidateExtension (file) ? "Could not read the selected AAC region." : "Could not read the selected region." };
 }
 
 } // namespace cratesnip

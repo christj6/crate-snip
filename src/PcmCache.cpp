@@ -341,7 +341,7 @@ CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader
 }
 
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat& format, SourceFileAccess& stream,
-                                                             juce::int64 firstFrame, const SourceVersion& version,
+                                                             juce::int64 firstFrameByteOffset, const SourceVersion& version,
                                                              const std::atomic_bool* cancelled)
 {
     if (stream.version() != version || (cancelled != nullptr && cancelled->load()))
@@ -350,7 +350,7 @@ std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat
     static DecodeCache cache;
     return cache.open (version, format.getFormatName(), [&]() -> std::shared_ptr<const DecodedAudio>
     {
-        const auto frames = countMp3Frames (stream, firstFrame, cancelled);
+        const auto frames = countMp3Frames (stream, firstFrameByteOffset, cancelled);
         if (! frames)
             return {};
 

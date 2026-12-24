@@ -140,10 +140,10 @@ void testMp3Start (const Check& check)
     check (! start (juce::MemoryBlock (4, true)), "a stream with no frame has no start");
 }
 
-auto count (const juce::MemoryBlock& data, juce::int64 firstFrame, const std::atomic_bool* cancel = nullptr)
+auto count (const juce::MemoryBlock& data, juce::int64 firstFrameByteOffset, const std::atomic_bool* cancel = nullptr)
 {
     juce::MemoryInputStream stream (data, false);
-    return cratesnip::countMp3Frames (stream, firstFrame, cancel);
+    return cratesnip::countMp3Frames (stream, firstFrameByteOffset, cancel);
 }
 
 void testWaveformPixelReuse (const juce::MemoryBlock& plain, const Check& check)

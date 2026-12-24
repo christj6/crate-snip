@@ -46,7 +46,7 @@ CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader
 
 // Decode indexed low-rate MP3 frames without JUCE's 1152-sample seek assumption.
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&,
-                                                             juce::int64 firstFrame, const SourceVersion&,
+                                                             juce::int64 firstFrameByteOffset, const SourceVersion&,
                                                              const std::atomic_bool* cancelled);
 
 struct PcmFormat
