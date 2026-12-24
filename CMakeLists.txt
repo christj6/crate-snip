@@ -81,6 +81,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             tests/GaplessTests.cpp
             tests/LaunchRequestTests.cpp
             tests/RegionAudioTests.cpp
+            tests/WaveformAlignmentProbe.cpp
             tests/WaveformViewTests.cpp)
 
     target_include_directories(CrateSnipTests PRIVATE src)

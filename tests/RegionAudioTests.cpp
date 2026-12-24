@@ -376,6 +376,68 @@ void testTruncatedAiffExport (const juce::File& folder, const std::function<void
                 result.file.deleteFile();
 }
 
+#if JUCE_USE_MP3AUDIOFORMAT
+void testTruncatedMp3Export (const juce::File& folder, const std::function<void (bool, const char*)>& check)
+{
+    // Silent 44.1 kHz, 128 kbps frames. The Info header still records the length before truncation.
+    constexpr int frameBytes = 417, recordedFrames = 1000, remainingFrames = 500;
+    juce::MemoryBlock data ((remainingFrames + 1) * frameBytes + frameBytes / 2, true);
+    auto* bytes = static_cast<juce::uint8*> (data.getData());
+    for (size_t offset = 0; offset < data.getSize(); offset += frameBytes)
+    {
+        const juce::uint8 header[] { 0xff, 0xfb, 0x90, 0x00 };
+        std::copy_n (header, 4, bytes + offset);
+    }
+    const juce::uint8 info[] { 'I', 'n', 'f', 'o', 0, 0, 0, 1, 0, 0, recordedFrames >> 8, recordedFrames & 0xff };
+    std::copy_n (info, sizeof (info), bytes + 36);
+
+    juce::TemporaryFile source (".mp3");
+    check (source.getFile().replaceWithData (data.getData(), data.getSize()), "write truncated MP3 fixture");
+    const auto version = cratesnip::SourceFileAccess (source.getFile()).version();
+    if (! version)
+    {
+        check (false, "capture truncated MP3 version");
+        return;
+    }
+
+    constexpr juce::int64 available = remainingFrames * 1152;
+    const std::vector<cratesnip::Region> cuts {
+        { { 900 * 1152, 900 * 1152 + 4410 }, "mp3-missing.wav", {} },
+        { { 44100, 48510 }, "mp3-early.wav", {} },
+        { { available - 20000, available + 20000 }, "mp3-crossing-end.wav", {} },
+        { { available - 30000, available - 10000 }, "mp3-overlapping.wav", {} },
+        { { recordedFrames * 1152, recordedFrames * 1152 + 100 }, "mp3-out-of-range.wav", {} },
+        { { available - 500, available }, "mp3-last-complete.wav", {} },
+        { { available, available + 500 }, "mp3-incomplete-frame.wav", {} }
+    };
+    const auto results = cratesnip::exportRegions (source.getFile(), *version, cuts, folder);
+    check (results.size() == cuts.size(), "one result for each cut from a truncated MP3");
+    if (results.size() == cuts.size())
+    {
+        const auto length = [] (const cratesnip::ExportResult& result)
+        {
+            const auto wav = result.error.isEmpty() ? openWav (result.file) : nullptr;
+            return wav != nullptr ? wav->lengthInSamples : 0;
+        };
+        check (length (results[1]) == 4410, "a readable MP3 cut exports beside an unreadable one");
+        check (length (results[3]) == 20000, "a readable MP3 cut exports when it overlaps an unreadable one");
+        check (results[0].error == "Could not decode the selected MP3 audio." && results[2].error == results[0].error,
+               "only MP3 cuts that reach the missing audio report a decode error");
+        check (results[4].error == "Could not read the selected region.", "an MP3 cut outside the track is reported as unreadable");
+        check (length (results[5]) == 500, "an MP3 cut can end at the last complete frame");
+        check (results[6].error.isNotEmpty() && results[6].file == juce::File(),
+               "a cut inside an incomplete final MP3 frame cannot export synthesized samples");
+    }
+    for (const auto& result : results)
+        if (result.file != juce::File())
+            result.file.deleteFile();
+
+    const auto unreadable = cratesnip::exportRegions (source.getFile(), *version, { cuts[0] }, folder);
+    check (unreadable.size() == 1 && unreadable[0].error.isNotEmpty() && unreadable[0].file == juce::File(),
+           "an unreadable MP3 cut on its own exports nothing");
+}
+#endif
+
 void testUnlabeledSurroundExport (const std::function<void (bool, const char*)>& check)
 {
     const auto checkFormat = [&] (juce::AudioFormat& format)
@@ -799,6 +861,10 @@ int runRegionAudioTests()
 
    #if JUCE_USE_FLAC
     testTruncatedFlacExport (folder, check);
+   #endif
+
+   #if JUCE_USE_MP3AUDIOFORMAT
+    testTruncatedMp3Export (folder, check);
    #endif
 
     testTruncatedAiffExport (folder, check);

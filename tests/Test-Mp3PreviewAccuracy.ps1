@@ -47,6 +47,14 @@ try {
     if ($exitCode -ne 0) {
         throw 'MP3 preview accuracy failed. Every preview and WAV must match the continuous decode.'
     }
+
+    # The generated fixture has an attack at two seconds. Other files may not.
+    if ($generated -and -not $NearEnd) {
+        $columns = & $tester --probe-waveform-alignment $fixture
+        if ($LASTEXITCODE -ne 0) {
+            throw ("The zoomed waveform moved the attack away from the continuous decode.`n" + ($columns -join "`n"))
+        }
+    }
 }
 finally {
     if ($generated -and (Test-Path -LiteralPath $generated -PathType Leaf)) {

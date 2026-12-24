@@ -622,11 +622,14 @@ private:
 };
 #endif
 
+constexpr auto undecodableMp3 = "Could not decode the selected MP3 audio.";
+
 struct Mp3ReadWindow
 {
     std::span<const Region> cuts;
     std::vector<FrameRange> cachedFrames;
     juce::int64 padding = 0;
+    juce::int64 trackFrames = 0;
 
     std::optional<FrameRange> rangeInReader (FrameRange range) const
     {
@@ -642,54 +645,107 @@ struct Mp3ReadWindow
         }
         return {};
     }
+
+    /** True for a cut within the track that damage kept out of the cache. */
+    bool failedToDecode (FrameRange range) const
+    {
+        return ! cachedFrames.empty() && ! range.isEmpty() && FrameRange (0, trackFrames).contains (range)
+               && ! rangeInReader (range);
+    }
 };
 
 #if JUCE_USE_MP3AUDIOFORMAT
-std::vector<FrameRange> requestedSpans (const Mp3ReadWindow& request, juce::int64 length)
+std::vector<FrameRange> joinTouchingSpans (std::span<const FrameRange> ordered)
 {
-    const FrameRange available { 0, length };
-    std::vector<FrameRange> spans;
-    for (const auto& cut : request.cuts)
-        if (! cut.frames.isEmpty() && available.contains (cut.frames))
-            spans.push_back (padSpan (cut.frames, length, request.padding));
-
-    std::sort (spans.begin(), spans.end(), [] (FrameRange a, FrameRange b) { return a.getStart() < b.getStart(); });
-    size_t merged = 0;
-    for (const auto span : spans)
+    std::vector<FrameRange> joined;
+    for (const auto span : ordered)
     {
-        if (merged > 0 && span.getStart() <= spans[merged - 1].getEnd())
-            spans[merged - 1] = spans[merged - 1].getUnionWith (span);
+        if (! joined.empty() && span.getStart() <= joined.back().getEnd())
+            joined.back() = joined.back().getUnionWith (span);
         else
-            spans[merged++] = span;
+            joined.push_back (span);
     }
-    spans.resize (merged);
-    return spans;
+    return joined;
 }
 
-std::shared_ptr<const Mp3FrameIndex> cachedMp3Index (SourceFileAccess& source, juce::int64 firstFrame,
-                                                    const SourceVersion& version, const std::atomic_bool* cancelled)
+// The parts of the track to decode, in order and without overlap. They're split wherever a cut starts or
+// ends, so damage inside one cut leaves the audio of its neighbours complete.
+std::vector<FrameRange> requestedSpans (const Mp3ReadWindow& request)
+{
+    const FrameRange available { 0, request.trackFrames };
+    std::vector<FrameRange> spans;
+    std::vector<juce::int64> edges;
+    for (const auto& cut : request.cuts)
+    {
+        if (cut.frames.isEmpty() || ! available.contains (cut.frames))
+            continue;
+        spans.push_back (padSpan (cut.frames, request.trackFrames, request.padding));
+        edges.push_back (cut.frames.getStart());
+        edges.push_back (cut.frames.getEnd());
+    }
+
+    std::sort (spans.begin(), spans.end(), [] (FrameRange a, FrameRange b) { return a.getStart() < b.getStart(); });
+    std::sort (edges.begin(), edges.end());
+
+    std::vector<FrameRange> parts;
+    auto edge = edges.cbegin();
+    for (const auto span : joinTouchingSpans (spans))
+    {
+        auto start = span.getStart();
+        for (; edge != edges.cend() && *edge <= span.getEnd(); ++edge)
+        {
+            if (*edge > start)
+            {
+                parts.push_back ({ start, *edge });
+                start = *edge;
+            }
+        }
+        if (start < span.getEnd())
+            parts.push_back ({ start, span.getEnd() });
+    }
+    return parts;
+}
+
+struct Mp3Scan
+{
+    std::shared_ptr<const Mp3FrameIndex> index;
+    std::optional<Mp3FrameCount> frames; // Empty when the native reader's length applies.
+    std::optional<juce::int64> truncatedAt;
+};
+
+Mp3Scan cachedMp3Scan (SourceFileAccess& source, juce::int64 firstFrame,
+                       const SourceVersion& version, const std::atomic_bool* cancelled)
 {
     // One editor process handles one track. The cache owns offsets only, never a file handle.
     static std::mutex mutex;
     static std::optional<SourceVersion> cachedVersion;
-    static std::shared_ptr<const Mp3FrameIndex> cachedIndex;
+    static Mp3Scan cachedScan;
     {
         const std::lock_guard lock (mutex);
         if (cachedVersion == version)
-            return cachedIndex;
+            return cachedScan;
     }
 
-    auto scanned = indexStandardMp3Frames (source, firstFrame, cancelled);
-    if ((cancelled != nullptr && cancelled->load()) || source.version() != version)
+    Mp3Scan scan;
+    if (auto index = indexStandardMp3Frames (source, firstFrame, cancelled, &scan.truncatedAt))
+    {
+        scan.frames = index->audio;
+        scan.index = std::make_shared<const Mp3FrameIndex> (std::move (*index));
+    }
+    else
+    {
+        scan.frames = countMp3Frames (source, firstFrame, cancelled);
+    }
+    if (cancelled != nullptr && cancelled->load())
         return {};
 
-    auto index = scanned ? std::make_shared<const Mp3FrameIndex> (std::move (*scanned)) : nullptr;
+    if (source.version() == version)
     {
         const std::lock_guard lock (mutex);
         cachedVersion = version;
-        cachedIndex = index;
+        cachedScan = scan;
     }
-    return index;
+    return scan;
 }
 #endif
 
@@ -715,8 +771,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
 
        #if JUCE_USE_MP3AUDIOFORMAT
         const auto nativeMp3 = dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr;
-        std::optional<Mp3FrameCount> mp3Frames;
-        std::shared_ptr<const Mp3FrameIndex> mp3Index;
+        Mp3Scan scan;
         if (nativeMp3)
         {
             if (const auto start = findMp3Start (*stream))
@@ -727,29 +782,19 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                         return trimToRealAudio (std::move (reader), gapless);
                     continue; // Leave Windows Media available when the native decoder fails to open.
                 }
+                scan = cachedMp3Scan (*stream, start->offset, version, cancelled);
+                if (cancelled != nullptr && cancelled->load())
+                    break;
+
                 // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
                 // from what preview and export decode, so read it through the frame index instead.
-                if (mp3Window == nullptr)
+                if (mp3Window == nullptr && scan.index != nullptr)
                 {
-                    if (auto index = cachedMp3Index (*stream, start->offset, version, cancelled))
-                    {
-                        std::unique_ptr<juce::InputStream> source (std::move (stream));
-                        if (auto reader = openRandomAccessMp3Reader (source, std::move (index)))
-                            return trimToRealAudio (std::move (reader), gapless);
-                        stream.reset (static_cast<SourceFileAccess*> (source.release()));
-                    }
-                    if (cancelled != nullptr && cancelled->load())
-                        break;
+                    std::unique_ptr<juce::InputStream> source (std::move (stream));
+                    if (auto reader = openRandomAccessMp3Reader (source, scan.index))
+                        return trimToRealAudio (std::move (reader), gapless);
+                    stream.reset (static_cast<SourceFileAccess*> (source.release()));
                 }
-
-                // Avoid a whole-file header scan when the cuts are all near the beginning.
-                if (mp3Window != nullptr && std::any_of (mp3Window->cuts.begin(), mp3Window->cuts.end(),
-                                                         [] (const Region& cut) { return cut.frames.getStart() >= 5 * 48000; }))
-                    mp3Index = cachedMp3Index (*stream, start->offset, version, cancelled);
-                if (mp3Index == nullptr)
-                    mp3Frames = countMp3Frames (*stream, start->offset, cancelled);
-                else if (! mp3Index->tagged)
-                    mp3Frames = mp3Index->audio;
             }
             if ((cancelled != nullptr && cancelled->load()) || ! stream->setPosition (0))
                 break;
@@ -770,10 +815,37 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
             return {};
         }
 
-        std::unique_ptr<juce::AudioFormatReader> reader (format->createReaderFor (stream.get(), false));
+        [[maybe_unused]] auto* verifiedStream = stream.get();
+        std::unique_ptr<juce::AudioFormatReader> reader;
+       #if JUCE_USE_MP3AUDIOFORMAT
+        if (scan.frames)
+        {
+            // Pass only audio packets to JUCE. It can read an uninitialized count from a Xing
+            // header without that field. Keep the verified handle for fallback if opening fails.
+            struct AudioPackets final : juce::SubregionStream
+            {
+                using juce::SubregionStream::SubregionStream;
+                std::unique_ptr<SourceFileAccess> owner;
+            };
+            const auto bytes = scan.frames->bytes;
+            auto packets = std::make_unique<AudioPackets> (stream.get(), bytes.getStart(), bytes.getLength(), false);
+            reader.reset (format->createReaderFor (packets.get(), false));
+            if (reader != nullptr)
+            {
+                packets->owner = std::move (stream);
+                packets.release(); // Owned by the reader.
+            }
+        }
+        else
+       #endif
+        {
+            reader.reset (format->createReaderFor (stream.get(), false));
+            if (reader != nullptr)
+                stream.release(); // Owned by the reader.
+        }
+
         if (reader != nullptr)
         {
-            [[maybe_unused]] auto* verifiedStream = stream.release(); // Owned by the reader.
             if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
             {
                 if (failure != nullptr)
@@ -816,32 +888,47 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
            #endif
 
            #if JUCE_USE_OPUS
-            if (reader->numChannels == 8 && dynamic_cast<juce::OpusAudioFormat*> (format) != nullptr)
+            if (dynamic_cast<juce::OpusAudioFormat*> (format) != nullptr)
             {
-                // JUCE's Opus reader delivers SL/SR before BL/BR. WAV places the back pair first.
-                constexpr SurroundChannelReader::ChannelOrder order { 0, 1, 2, 3, 6, 7, 4, 5 };
-                const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
-                reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                if (reader->numChannels == 7)
+                {
+                    // JUCE's Opus reader delivers SL/SR before BC. WAV places the back centre first.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 1, 2, 3, 6, 4, 5 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x70f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
+                else if (reader->numChannels == 8)
+                {
+                    // JUCE's Opus reader delivers SL/SR before BL/BR. WAV places the back pair first.
+                    constexpr SurroundChannelReader::ChannelOrder order { 0, 1, 2, 3, 6, 7, 4, 5 };
+                    const auto layout = juce::AudioChannelSet::fromWaveChannelMask (0x63f);
+                    reader = std::make_unique<SurroundChannelReader> (std::move (reader), layout, order);
+                }
             }
            #endif
 
            #if JUCE_USE_MP3AUDIOFORMAT
-            // Without Xing/Info, JUCE estimates the length from the first frame's bitrate.
-            if (mp3Frames && reader->sampleRate == mp3Frames->sampleRate)
-                reader->lengthInSamples = mp3Frames->samples;
+            if (scan.frames && reader->sampleRate == scan.frames->sampleRate)
+                reader->lengthInSamples = scan.frames->samples;
             if (nativeMp3 && mp3Window != nullptr)
             {
                 const auto playable = realAudioRange (*reader, gapless);
-                mp3Window->cachedFrames = requestedSpans (*mp3Window, playable.getLength());
-                if (! mp3Window->cachedFrames.empty())
+                mp3Window->trackFrames = playable.getLength();
+                const auto wanted = requestedSpans (*mp3Window);
+                if (! wanted.empty())
                 {
-                    auto raw = mp3Window->cachedFrames;
+                    auto raw = wanted;
                     for (auto& span : raw)
                         span += playable.getStart();
-                    auto pcm = cacheMp3Audio (*format, *reader, *verifiedStream, version, raw, mp3Index.get(), cancelled);
-                    if (pcm == nullptr && failure != nullptr)
-                        *failure = { reader->getFormatName(), "Could not decode the selected MP3 audio." };
-                    return pcm;
+                    // The spans are ordered and split at every cut boundary. Only a suffix can
+                    // reach the incomplete packet. Never let JUCE turn it into a successful WAV.
+                    if (scan.truncatedAt)
+                        std::erase_if (raw, [&] (FrameRange span) { return span.getEnd() > *scan.truncatedAt; });
+                    auto pcm = cacheMp3Audio (*format, *reader, *verifiedStream, version, raw, scan.index.get(), cancelled);
+                    if (pcm.reader == nullptr && failure != nullptr)
+                        *failure = { reader->getFormatName(), undecodableMp3 };
+                    mp3Window->cachedFrames = joinTouchingSpans (std::span (wanted).first (pcm.completeRanges));
+                    return std::move (pcm.reader);
                 }
             }
            #endif
@@ -921,12 +1008,14 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
 
     const std::array cuts { Region { region, {}, {} } };
     // Use the same frame-aligned decode as export, including the window for short loop edits.
-    Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0 };
+    Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0, 0 };
     AudioOpenError failure;
     auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,
                                    mp3 ? &decoded : nullptr);
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
+    if (decoded.failedToDecode (region))
+        return { {}, undecodableMp3 };
 
     const auto cached = decoded.cachedFrames.empty() ? FrameRange() : decoded.cachedFrames.front();
     const auto cachedStart = cached.getStart();
@@ -1033,7 +1122,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
 
    #if JUCE_USE_FLAC
-    if (flacInput != nullptr && section.numChannels >= 6 && section.numChannels <= 8)
+    if (flacInput != nullptr && section.numChannels >= 3 && section.numChannels <= 8)
     {
         const auto flacLayout = readFlacSurroundLayout (*flacInput, section.numChannels, cancelled);
         if (cancelled != nullptr && cancelled->load())
@@ -1042,7 +1131,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
             layout = *flacLayout;
         else if (section.numChannels > 6)
             return { {}, "Could not read a WAV-compatible speaker layout from the FLAC." };
-        // The native reader supplies the standard back-speaker layout for 5.1 fallback.
+        // The native reader supplies the standard layout as the fallback for up to 5.1.
     }
    #endif
 
@@ -1160,7 +1249,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
         const auto frames = batch.rangeInReader (region.frames);
         if (! frames)
         {
-            results.push_back ({ {}, unreadableRegion });
+            results.push_back ({ {}, batch.failedToDecode (region.frames) ? undecodableMp3 : unreadableRegion });
             continue;
         }
 
