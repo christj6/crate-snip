@@ -29,15 +29,37 @@ target_sources(CrateSnip
         src/FoobarRemote.h
         src/EditorComponent.cpp
         src/EditorComponent.h
+        src/AiffAudio.cpp
+        src/AiffAudio.h
+        src/ExportController.cpp
+        src/ExportController.h
         src/Gapless.cpp
         src/Gapless.h
+        src/Mp3Frames.cpp
+        src/Mp3Frames.h
+        src/Mp3Reader.cpp
+        src/Mp3Reader.h
+        src/PreviewPlayer.cpp
+        src/PreviewPlayer.h
         src/LaunchRequest.cpp
         src/LaunchRequest.h
         src/Main.cpp
+        src/Region.cpp
+        src/Region.h
         src/RegionAudio.cpp
         src/RegionAudio.h
+        src/RegionExport.cpp
+        src/RegionExport.h
+        src/RegionPreview.cpp
+        src/RegionPreview.h
+        src/SourceFile.cpp
+        src/SourceFile.h
         src/StereoDownmix.cpp
         src/StereoDownmix.h
+        src/SurroundChannels.cpp
+        src/SurroundChannels.h
+        src/TemporaryExport.cpp
+        src/TemporaryExport.h
         src/Mp3PreviewLoader.cpp
         src/Mp3PreviewLoader.h
         src/WaveformView.cpp
@@ -68,10 +90,21 @@ if(CRATE_SNIP_BUILD_TESTS)
             src/FlacExport.cpp
             src/FoobarRemote.cpp
             src/EditorComponent.cpp
+            src/AiffAudio.cpp
+            src/ExportController.cpp
             src/Gapless.cpp
+            src/Mp3Frames.cpp
+            src/Mp3Reader.cpp
+            src/PreviewPlayer.cpp
             src/LaunchRequest.cpp
+            src/Region.cpp
             src/RegionAudio.cpp
+            src/RegionExport.cpp
+            src/RegionPreview.cpp
+            src/SourceFile.cpp
             src/StereoDownmix.cpp
+            src/SurroundChannels.cpp
+            src/TemporaryExport.cpp
             src/Mp3PreviewLoader.cpp
             src/WaveformView.cpp
             tests/AacAudioTests.cpp

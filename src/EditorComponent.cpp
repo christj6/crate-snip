@@ -1,47 +1,11 @@
 #include "EditorComponent.h"
 
 #include <cmath>
-#include <system_error>
-#include <thread>
 
 namespace cratesnip
 {
 namespace
 {
-
-constexpr int previewTimer = 1;
-constexpr int folderCheckTimer = 2;
-
-juce::PropertiesFile::Options exportSettingsOptions()
-{
-    static juce::InterProcessLock lock ("CrateSnip.ExportFolder");
-    juce::PropertiesFile::Options options;
-    options.applicationName = "CrateSnip";
-    options.filenameSuffix = "settings";
-    options.millisecondsBeforeSaving = -1;
-    options.processLock = &lock;
-    return options;
-}
-
-juce::PropertiesFile openExportSettings (const juce::File& settingsFile)
-{
-    const auto options = exportSettingsOptions();
-    return juce::PropertiesFile (settingsFile == juce::File() ? options.getDefaultFile() : settingsFile, options);
-}
-
-juce::File loadExportFolder (const juce::File& settingsFile)
-{
-    const auto settings = openExportSettings (settingsFile);
-    const auto path = settings.getValue ("exportFolder");
-    return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
-}
-
-bool saveExportFolder (const juce::File& settingsFile, const juce::File& folder)
-{
-    auto settings = openExportSettings (settingsFile);
-    settings.setValue ("exportFolder", folder.getFullPathName());
-    return settings.saveIfNeeded();
-}
 
 class WavFilenameFilter final : public juce::TextEditor::InputFilter
 {
@@ -72,16 +36,6 @@ struct EditorComponent::StartupData
     juce::String error;
     juce::File exportFolder;
     std::unique_ptr<FoobarRemote> foobar;
-};
-
-struct EditorComponent::FolderCheck
-{
-    enum class Result { pending, available, unavailable };
-
-    std::shared_ptr<std::atomic<Result>> result = std::make_shared<std::atomic<Result>> (Result::pending);
-    std::function<void (bool)> onFinished;
-    double startedAtMs = juce::Time::getMillisecondCounterHiRes();
-    std::optional<juce::String> previousStatus;
 };
 
 EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settingsFile)
@@ -138,19 +92,11 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     zoomOut.onClick = [this] { waveform.zoom (2.0); };
     fit.onClick = [this] { waveform.fitTrack(); };
     playhead.onClick = [this] { waveform.showPlayhead(); };
-    preview.onClick = [this] { togglePreview(); };
-    loopPreview.onClick = [this]
-    {
-        if (transport.isPlaying() || mp3Preview.isPending())
-            startPreview();
-    };
-    exportWav.onClick = [this] { exportAll(); };
-    retryFailed.onClick = [this]
-    {
-        if (retryBatch)
-            beginExport (*retryBatch);
-    };
-    folderButton.onClick = [this] { chooseFolder(); };
+    preview.onClick = [this] { player.toggle(); };
+    loopPreview.onClick = [this] { player.loopingChanged(); };
+    exportWav.onClick = [this] { exports.exportAll (regions); };
+    retryFailed.onClick = [this] { exports.retryFailed(); };
+    folderButton.onClick = [this] { exports.chooseFolder(); };
     waveform.onRegionCreated = [this] (FrameRange range) { addRegion (range); };
     waveform.onRegionSelected = [this] (int index) { selectRegion (index); };
     waveform.onRegionResized = [this] (int index, FrameRange range) { resizeRegion (index, range); };
@@ -162,11 +108,14 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     };
     resumeFoobar.onClick = [this]
     {
-        stopPreview();
+        player.stop();
         const auto error = foobar->resume();
         setStatus (error.isEmpty() ? juce::String ("Play sent to foobar2000.") : error);
         updateControls();
     };
+
+    connectPlayer();
+    connectExports();
 
     trackTitle.setText (request.title.isNotEmpty() ? request.title : request.file.getFileNameWithoutExtension(),
                         juce::dontSendNotification);
@@ -178,40 +127,58 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
 
 EditorComponent::~EditorComponent()
 {
-    stopTimer (folderCheckTimer);
-    folderCheck.reset();
-    stopTimer (previewTimer);
-
+    exports.cancelFolderSelection();
+    player.cancelUpdates();
     regionList.setModel (nullptr);
-    chooser.reset();
-    mp3Preview.cancel();
     cancelFileJobs.store (true);
     fileJobs.removeAllJobs (true, -1);
+    player.closeOutput();
+}
 
-    deviceManager.removeAudioCallback (&player);
-    player.setSource (nullptr);
-    transport.setSource (nullptr);
-    previewSource.reset();
-    readAhead.stopThread (-1);
+void EditorComponent::connectPlayer()
+{
+    player.getRegion = [this]() -> std::optional<FrameRange>
+    {
+        if (const auto* active = getRegion (activeRegion))
+            return active->frames;
+        return {};
+    };
+    player.isLooping = [this] { return loopPreview.getToggleState(); };
+    player.onFrameChanged = [this] (std::optional<juce::int64> frame) { waveform.setPreviewFrame (frame); };
+    player.onStateChanged = [this] { updateControls(); };
+    player.onError = [this] (const juce::String& message) { setStatus (message); };
+}
+
+void EditorComponent::connectExports()
+{
+    exports.onStateChanged = [this] { updateControls(); };
+    exports.onFolderChanged = [this] (const juce::String& description)
+    {
+        folderInfo.setText (description, juce::dontSendNotification);
+        folderInfo.setTooltip (description);
+    };
+    exports.onStatus = [this] (const juce::String& message) { setStatus (message); };
+    exports.getStatus = [this] { return status.getText(); };
+    exports.isClosePromptOpen = [this] { return closePrompt != nullptr; };
 }
 
 void EditorComponent::requestClose (std::function<void()> close)
 {
-    if (closePrompt != nullptr || closeAfterExport)
+    if (closePrompt != nullptr || exports.isClosing())
         return;
 
-    if (! exporting && regions.empty())
+    if (! exports.isExporting() && regions.empty())
     {
         close();
         return;
     }
 
-    const auto message = exporting
+    const auto message = exports.isExporting()
         ? "Closing now will cancel any unfinished exports and discard the region markers."
         : "Closing this window will discard the region markers.";
     closePrompt = std::make_unique<juce::AlertWindow> ("Close CrateSnip?", message,
                                                       juce::MessageBoxIconType::WarningIcon, this);
-    closePrompt->addButton (exporting ? "Cancel export and close" : "Discard markers and close", 1);
+    closePrompt->addButton (exports.isExporting() ? "Cancel export and close" : "Discard markers and close", 1);
     closePrompt->addButton ("Keep editing", 0, juce::KeyPress (juce::KeyPress::escapeKey),
                             juce::KeyPress (juce::KeyPress::returnKey));
     closePrompt->enterModalState (true, juce::ModalCallbackFunction::create (
@@ -224,15 +191,14 @@ void EditorComponent::requestClose (std::function<void()> close)
             if (result != 1)
                 return;
 
-            if (! safe->exporting)
+            if (! safe->exports.isExporting())
             {
                 close();
                 return;
             }
 
             // Let the worker finish cancelling before quitting, without blocking the message thread.
-            safe->closeAfterExport = std::move (close);
-            safe->cancelFileJobs.store (true);
+            safe->exports.cancelThenClose (std::move (close));
             safe->setStatus ("Cancelling export before closing...");
             safe->setEnabled (false);
         }));
@@ -303,10 +269,8 @@ void EditorComponent::StartupData::openTrack (const juce::File& file, const std:
 void EditorComponent::finishLoading (StartupData data)
 {
     loading = false;
-    exportFolder = std::move (data.exportFolder);
     foobar = std::move (data.foobar);
-    showExportFolder (true);
-    checkExportFolder (exportFolder, [this] (bool available) { showExportFolder (available); });
+    exports.setInitialFolder (std::move (data.exportFolder));
 
     if (data.reader == nullptr)
     {
@@ -315,7 +279,8 @@ void EditorComponent::finishLoading (StartupData data)
         return;
     }
 
-    sourceVersion = data.version;
+    player.setSourceVersion (data.version);
+    exports.setSourceVersion (data.version);
     const auto& reader = data.reader;
     sourceRate = reader->sampleRate;
     juce::String info;
@@ -392,7 +357,7 @@ void EditorComponent::selectRegion (int index)
     const auto selected = region != nullptr ? index : -1;
     if (activeRegion != selected)
     {
-        stopPreview();
+        player.stop();
         // setText keeps the previous undo history when two cuts have the same name.
         filename.clear();
     }
@@ -416,10 +381,10 @@ void EditorComponent::resizeRegion (int index, FrameRange range)
     if (auto* region = getRegion (index); region != nullptr && region->frames != range)
     {
         if (index == activeRegion && ! loopPreview.getToggleState())
-            stopPreview();
+            player.stop();
         region->frames = range;
-        if (index == activeRegion && mp3Preview.isPending() && sourceVersion)
-            mp3Preview.request (request.file, *sourceVersion, range, loopPreview.getToggleState());
+        if (index == activeRegion)
+            player.regionResized (range);
         waveform.repaint();
         regionList.repaintRow (index);
         updateSelectionInfo();
@@ -431,7 +396,7 @@ void EditorComponent::removeRegion()
     if (getRegion (activeRegion) == nullptr)
         return;
 
-    stopPreview();
+    player.stop();
     // Deleting this cut can put the next cut at the same selected row.
     filename.clear();
     const auto removedIndex = activeRegion;
@@ -466,378 +431,23 @@ void EditorComponent::updateControls()
     playhead.setEnabled (waveform.hasPlayhead());
     preview.setEnabled (hasSelection);
     loopPreview.setEnabled (waveform.hasTrack());
-    preview.setButtonText (previewSource != nullptr || mp3Preview.isPending() ? "Stop preview" : "Preview");
+    preview.setButtonText (player.isActive() ? "Stop preview" : "Preview");
     filename.setEnabled (hasSelection);
     filenameSuffix.setEnabled (hasSelection);
     remove.setEnabled (hasSelection);
-    folderButton.setEnabled (! loading && ! choosing && ! exporting);
-    exportWav.setEnabled (! regions.empty() && ! choosing && ! exporting);
-    retryFailed.setVisible (retryBatch.has_value());
-    retryFailed.setEnabled (retryBatch.has_value() && ! choosing && ! exporting);
-    if (retryBatch)
-        retryFailed.setTooltip ("Retry with the original filenames in " + retryBatch->folder.getFullPathName());
+    folderButton.setEnabled (! loading && ! exports.isChoosing() && ! exports.isExporting());
+    exportWav.setEnabled (! regions.empty() && ! exports.isChoosing() && ! exports.isExporting());
+    const auto retryFolder = exports.getRetryFolder();
+    retryFailed.setVisible (retryFolder.has_value());
+    retryFailed.setEnabled (retryFolder.has_value() && ! exports.isChoosing() && ! exports.isExporting());
+    if (retryFolder)
+        retryFailed.setTooltip ("Retry with the original filenames in " + retryFolder->getFullPathName());
     const auto hasFoobar = foobar != nullptr && foobar->isAvailable();
     pauseFoobar.setEnabled (hasFoobar);
     resumeFoobar.setEnabled (hasFoobar);
     const auto playbackTooltip = hasFoobar ? "" : "Open the track with Cut samples… in foobar2000 to control playback.";
     pauseFoobar.setTooltip (playbackTooltip);
     resumeFoobar.setTooltip (playbackTooltip);
-}
-
-void EditorComponent::togglePreview()
-{
-    if (previewSource != nullptr || mp3Preview.isPending())
-        stopPreview();
-    else
-        startPreview();
-}
-
-void EditorComponent::startPreview()
-{
-    const auto* active = getRegion (activeRegion);
-    if (active == nullptr)
-        return;
-
-    const auto bounds = active->frames;
-    const auto looping = loopPreview.getToggleState();
-    if (sourceVersion && request.file.hasFileExtension ("mp3"))
-    {
-        mp3Preview.request (request.file, *sourceVersion, bounds, looping);
-        updateControls();
-        return;
-    }
-
-    mp3Preview.cancel();
-    applyPreview (bounds, openVerifiedPreview (formats, request.file, sourceVersion, bounds, looping));
-}
-
-void EditorComponent::finishMp3Preview (FrameRange bounds, bool looping, VerifiedPreview prepared)
-{
-    const auto* active = getRegion (activeRegion);
-    if (active == nullptr)
-        return;
-
-    if (active->frames == bounds && loopPreview.getToggleState() == looping)
-        applyPreview (bounds, std::move (prepared));
-    else
-        startPreview();
-}
-
-void EditorComponent::applyPreview (FrameRange bounds, VerifiedPreview prepared)
-{
-    if (prepared.source == nullptr)
-    {
-        stopPreview();
-        setStatus (prepared.error);
-        return;
-    }
-
-    if (deviceManager.getCurrentAudioDevice() == nullptr)
-    {
-        // Opens the current default output each time, so a preview follows a changed default device.
-        const auto error = deviceManager.initialiseWithDefaultDevices (0, 2);
-        if (error.isNotEmpty() || deviceManager.getCurrentAudioDevice() == nullptr)
-        {
-            stopPreview();
-            setStatus ((error.isNotEmpty() ? error : juce::String ("No audio output device is available."))
-                       + " If foobar2000 uses exclusive (WASAPI) output, stop its playback and try again.");
-            return;
-        }
-
-        player.setSource (&transport);
-        deviceManager.addAudioCallback (&player);
-    }
-
-    if (! readAhead.isThreadRunning() && ! readAhead.startThread())
-    {
-        stopPreview();
-        setStatus ("Could not start the preview reader.");
-        return;
-    }
-
-    const auto currentFrame = previewSource != nullptr ? currentPreviewFrame() : bounds.getStart();
-    // Wait for the audio thread to fade out the playing source first. setSource() alone leaves the
-    // transport rendering one more block from the new source while setPosition() moves it below.
-    transport.stop();
-    auto buffered = std::make_unique<BufferedPreview> (std::move (prepared.source), readAhead);
-    const auto readerRate = buffered->getSampleRate();
-    buffered->attachTo (transport);
-    previewSource = std::move (buffered);
-    previewRange = bounds;
-
-    const auto startFrame = bounds.contains (currentFrame) ? currentFrame : bounds.getStart();
-    if (startFrame > bounds.getStart())
-        transport.setPosition (static_cast<double> (startFrame - bounds.getStart()) / readerRate);
-
-    transport.start();
-    previewStartedAtMs = juce::Time::getMillisecondCounterHiRes();
-    waveform.setPreviewFrame (startFrame);
-    startTimer (previewTimer, 1000 / 30);
-    updateControls();
-}
-
-void EditorComponent::stopPreview()
-{
-    mp3Preview.cancel();
-    stopTimer (previewTimer);
-    if (previewSource != nullptr)
-    {
-        transport.stop();
-        transport.setSource (nullptr);
-        previewSource.reset();
-    }
-
-    // Release the output between previews. A shared-mode stream left open blocks foobar2000's
-    // exclusive (WASAPI) output from resuming on the same device.
-    if (deviceManager.getCurrentAudioDevice() != nullptr)
-        deviceManager.closeAudioDevice();
-    waveform.setPreviewFrame (std::nullopt);
-    updateControls();
-}
-
-void EditorComponent::timerCallback (int timerId)
-{
-    if (timerId == folderCheckTimer)
-    {
-        pollExportFolder();
-        return;
-    }
-
-    if (mp3Preview.isPending())
-    {
-        if (previewSource != nullptr && transport.isPlaying())
-            waveform.setPreviewFrame (currentPreviewFrame());
-        return;
-    }
-
-    if (! transport.isPlaying() || deviceManager.getCurrentAudioDevice() == nullptr)
-    {
-        stopPreview();
-        return;
-    }
-
-    // Mouse drags can update the region faster than the buffered source can be rebuilt.
-    constexpr auto rangeUpdateIntervalMs = 120.0;
-    const auto* active = getRegion (activeRegion);
-    if (loopPreview.getToggleState() && active != nullptr && active->frames != previewRange
-        && juce::Time::getMillisecondCounterHiRes() - previewStartedAtMs >= rangeUpdateIntervalMs)
-    {
-        startPreview();
-        return;
-    }
-
-    waveform.setPreviewFrame (currentPreviewFrame());
-}
-
-juce::int64 EditorComponent::currentPreviewFrame() const
-{
-    const auto rate = previewSource->getSampleRate();
-    const auto elapsed = static_cast<juce::int64> (std::llround (transport.getCurrentPosition() * rate));
-    return juce::jlimit (previewRange.getStart(), previewRange.getEnd() - 1, previewRange.getStart() + elapsed);
-}
-
-void EditorComponent::showExportFolder (bool available)
-{
-    juce::String description = "No export folder selected";
-    if (exportFolder != juce::File())
-    {
-        description = "Export folder  " + exportFolder.getFullPathName();
-        if (! available)
-            description += " (unavailable)";
-        else if (useSessionFolder)
-            description += " (this window)";
-    }
-    folderInfo.setText (description, juce::dontSendNotification);
-    folderInfo.setTooltip (description);
-}
-
-void EditorComponent::exportAll()
-{
-    if (regions.empty() || choosing || exporting)
-        return;
-
-    const auto folder = exportFolder;
-    checkExportFolder (folder, [this, folder, cuts = regions] (bool available) mutable
-    {
-        showExportFolder (available);
-        if (available)
-            beginExport ({ std::move (cuts), folder });
-        else
-            openFolderChooser (request.file.getParentDirectory(), std::move (cuts));
-    });
-}
-
-void EditorComponent::chooseFolder()
-{
-    if (choosing || exporting)
-        return;
-
-    const auto folder = exportFolder;
-    checkExportFolder (folder, [this, folder] (bool available)
-    {
-        showExportFolder (available);
-        openFolderChooser (available ? folder : request.file.getParentDirectory());
-    });
-}
-
-void EditorComponent::checkExportFolder (const juce::File& folder, std::function<void (bool)> onFinished)
-{
-    if (folder == juce::File())
-    {
-        onFinished (false);
-        return;
-    }
-
-    auto check = std::make_unique<FolderCheck>();
-    check->onFinished = std::move (onFinished);
-    try
-    {
-        // The worker owns only the path and result. It can finish after the editor and
-        // JUCE's message queue have been destroyed.
-        std::thread ([folder, result = check->result]
-        {
-            result->store (folder.isDirectory() ? FolderCheck::Result::available : FolderCheck::Result::unavailable);
-        }).detach();
-    }
-    catch (const std::system_error&)
-    {
-        setStatus ("Could not start the export folder check. Try again.");
-        updateControls();
-        return;
-    }
-
-    folderCheck = std::move (check);
-    choosing = true;
-    updateControls();
-    startTimer (folderCheckTimer, 20);
-}
-
-void EditorComponent::pollExportFolder()
-{
-    if (closePrompt != nullptr)
-        return;
-
-    static constexpr auto checkingMessage = "Checking the export folder...";
-    const auto result = folderCheck->result->load();
-    if (result == FolderCheck::Result::pending)
-    {
-        if (! folderCheck->previousStatus && juce::Time::getMillisecondCounterHiRes() - folderCheck->startedAtMs >= 300.0)
-        {
-            folderCheck->previousStatus = status.getText();
-            setStatus (checkingMessage);
-        }
-        return;
-    }
-
-    stopTimer (folderCheckTimer);
-    auto completed = std::move (folderCheck);
-    choosing = false;
-    if (completed->previousStatus && status.getText() == checkingMessage)
-        setStatus (*completed->previousStatus);
-    updateControls();
-    completed->onFinished (result == FolderCheck::Result::available);
-}
-
-void EditorComponent::openFolderChooser (const juce::File& initialFolder, std::vector<Region> cuts)
-{
-    if (choosing || exporting)
-        return;
-
-    chooser = std::make_unique<juce::FileChooser> ("Choose export folder", initialFolder, "*", false, false, this);
-    choosing = true;
-    updateControls();
-
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                          [safe = juce::Component::SafePointer<EditorComponent> (this), cuts = std::move (cuts)]
-                          (const auto& dialog) mutable
-                          {
-                              if (safe == nullptr)
-                                  return;
-
-                              safe->choosing = false;
-                              const auto folder = dialog.getResult();
-                              if (folder == juce::File())
-                              {
-                                  safe->updateControls();
-                                  return;
-                              }
-
-                              safe->checkExportFolder (folder, [safe, folder, cuts = std::move (cuts)] (bool available) mutable
-                              {
-                                  if (! available)
-                                  {
-                                      safe->setStatus ("The selected export folder is unavailable.");
-                                      return;
-                                  }
-
-                                  safe->exportFolder = folder;
-                                  safe->useSessionFolder = ! saveExportFolder (safe->exportSettingsFile, folder);
-                                  safe->showExportFolder (true);
-                                  safe->setStatus ({});
-                                  if (! cuts.empty())
-                                      safe->beginExport ({ std::move (cuts), folder });
-                              });
-                          });
-}
-
-void EditorComponent::beginExport (ExportBatch batch)
-{
-    if (batch.cuts.empty() || ! sourceVersion || choosing || exporting)
-        return;
-
-    retryBatch.reset();
-    exporting = true;
-    updateControls();
-    const auto count = batch.cuts.size();
-    setStatus ("Exporting " + juce::String (count) + (count == 1 ? " region..." : " regions..."));
-    fileJobs.addJob ([safe = juce::Component::SafePointer<EditorComponent> (this), source = request.file,
-                      version = *sourceVersion, batch = std::move (batch), cancelled = &cancelFileJobs]() mutable
-    {
-        auto results = exportRegions (source, version, batch.cuts, batch.folder, cancelled);
-        juce::MessageManager::callAsync ([safe, batch = std::move (batch), results = std::move (results)]
-        {
-            if (safe != nullptr)
-                safe->exportFinished (batch, results);
-        });
-    });
-}
-
-void EditorComponent::exportFinished (const ExportBatch& batch, const std::vector<ExportResult>& results)
-{
-    exporting = false;
-    if (closeAfterExport)
-    {
-        auto close = std::move (closeAfterExport);
-        close();
-        return;
-    }
-
-    const auto& cuts = batch.cuts;
-    auto failed = failedExportCuts (cuts, results);
-    if (! failed.empty())
-        retryBatch = ExportBatch { std::move (failed), batch.folder };
-
-    int saved = 0;
-    juce::StringArray errors;
-    for (size_t i = 0; i < results.size(); ++i)
-    {
-        if (results[i].error.isEmpty())
-            ++saved;
-        else
-            errors.add (regionFilename (cuts[i]) + " - " + results[i].error);
-    }
-
-    const auto summary = "Exported " + juce::String (saved) + " of " + juce::String (cuts.size()) + " WAV files.";
-    setStatus (summary);
-    updateControls();
-    if (! errors.isEmpty())
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                               "Some regions could not be exported",
-                                               summary + "\n\n" + errors.joinIntoString ("\n")
-                                               + "\n\nRetry failed cuts uses the original filenames and folder. "
-                                                 "Use it after fixing a temporary problem, such as reconnecting the drive."
-                                                 "\n\nTo use a different filename or folder, make the change and click Export All. "
-                                                 "Exporting to the same folder again can create numbered copies.");
 }
 
 void EditorComponent::setStatus (const juce::String& message)
@@ -907,7 +517,7 @@ bool EditorComponent::keyPressed (const juce::KeyPress& key)
 {
     if (key.getKeyCode() == juce::KeyPress::spaceKey && preview.isEnabled())
     {
-        togglePreview();
+        player.toggle();
         return true;
     }
     return false;

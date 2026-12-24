@@ -1,4 +1,5 @@
 #include "Gapless.h"
+#include "Mp3Reader.h"
 
 #include <cstring>
 #include <functional>

@@ -1,4 +1,5 @@
-#include "RegionAudio.h"
+#include "RegionExport.h"
+#include "RegionPreview.h"
 #include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>

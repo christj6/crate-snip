@@ -1,5 +1,6 @@
 #include "WindowsAudio.h"
-#include "Gapless.h"
+#include "Mp3Frames.h"
+#include "Mp3Reader.h"
 
 #ifndef NOMINMAX
  #define NOMINMAX
