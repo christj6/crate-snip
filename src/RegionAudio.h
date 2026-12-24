@@ -1,18 +1,17 @@
 #pragma once
 
+#include "Region.h"
+#include "SourceFile.h"
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
 #include <optional>
+#include <span>
 #include <vector>
-
-namespace juce { class AudioTransportSource; }
 
 namespace cratesnip
 {
-
-// The start frame is included and the end frame is excluded.
-using FrameRange = juce::Range<juce::int64>;
 
 // JUCE's export helper leaves one entry in its 128-slot table for a null terminator.
 inline constexpr unsigned maxSupportedChannels = 127;
@@ -27,81 +26,6 @@ inline constexpr auto unsupportedChannelCount = "CrateSnip supports audio with 1
 std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce::AudioFormatReader>,
                                                          FrameRange);
 
-std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_ptr<juce::AudioFormatReader>,
-                                                                  FrameRange, bool looping);
-
-class BufferedPreview final : public juce::BufferingAudioSource
-{
-public:
-    BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource>, juce::TimeSliceThread&);
-    void attachTo (juce::AudioTransportSource&);
-    double getSampleRate() const { return readerRate; }
-    juce::int64 getTotalLength() const override;
-
-private:
-    const double readerRate;
-    juce::AudioFormatReaderSource* const memoryLoop;
-};
-
-struct Region
-{
-    FrameRange frames;
-    juce::String suggestedFilename;
-    juce::String name;
-};
-
-inline constexpr auto wavExtension = ".wav";
-
-juce::String stripFilenameControls (const juce::String&);
-juce::String withoutWavExtension (const juce::String&);
-juce::String regionFilename (const Region&);
-
-struct SourceVersion
-{
-    juce::uint64 volume;
-    juce::uint64 fileIndex;
-    juce::uint64 bytes;
-    juce::uint64 lastWrite;
-    juce::int64 changeTime;
-
-    bool operator== (const SourceVersion&) const = default;
-};
-
-// Opens the source to read its version or to decode from the same handle. Preview allows
-// tag edits, renames, and deletes. Export holds the source steady until it completes.
-class SourceFileAccess final : public juce::InputStream
-{
-public:
-    enum class Sharing { blockWriters, allowWriters };
-
-    explicit SourceFileAccess (const juce::File&, Sharing = Sharing::blockWriters);
-    std::optional<SourceVersion> version() const;
-
-    /** True when the source couldn't be opened because another program has it open, such as a tag editor. */
-    bool isInUseElsewhere() const;
-
-    juce::int64 getTotalLength() override;
-    juce::int64 getPosition() override;
-    bool setPosition (juce::int64) override;
-    bool isExhausted() override;
-    int read (void*, int) override;
-
-private:
-    struct CloseHandle
-    {
-        void operator() (void*) const noexcept;
-    };
-    std::unique_ptr<void, CloseHandle> handle;
-    juce::uint32 openError = 0;
-    juce::int64 position = 0;
-};
-
-inline constexpr auto sourceUnavailable = "The source changed or is unavailable. Reopen the track in CrateSnip.";
-inline constexpr auto sourceInUse = "Another program is using the source file, such as a tag editor. Close it and try again.";
-
-/** sourceInUse when another program holds the source open, otherwise sourceUnavailable. */
-juce::String sourceAccessError (const SourceFileAccess&);
-
 struct AudioOpenError
 {
     juce::String decoders;
@@ -115,38 +39,56 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
 AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager&, const juce::File&,
                                         const juce::AudioFormatReader* unusableReader = nullptr);
 
-struct PreviewPcmWindow;
+// The rest is shared by preview and export.
 
-struct VerifiedPreview
+/** True when the reader's audio can be decoded and holds the whole region. */
+bool canReadRegion (const juce::AudioFormatReader*, FrameRange);
+
+/** JUCE guesses an SDDS layout for classic 7- and 8-channel WAVs without a stored mask. */
+bool hasGuessedWavLayout (const juce::AudioFormatReader&);
+
+/** Extends a span by the padding on each side, within the track. */
+FrameRange padSpan (FrameRange, juce::int64 length, juce::int64 padding);
+
+inline constexpr auto undecodableMp3 = "Could not decode the selected MP3 audio.";
+
+/** The cuts to decode from an MP3, and which parts of the track the opened reader holds. */
+struct Mp3ReadWindow
 {
-    std::unique_ptr<juce::AudioFormatReaderSource> source;
-    juce::String error;
-    std::shared_ptr<const PreviewPcmWindow> loopCache {};
+    std::span<const Region> cuts;
+    std::vector<FrameRange> cachedFrames;
+    juce::int64 padding = 0;
+    juce::int64 trackFrames = 0;
+
+    std::optional<FrameRange> rangeInReader (FrameRange range) const
+    {
+        if (cachedFrames.empty())
+            return range;
+
+        juce::int64 offset = 0;
+        for (const auto span : cachedFrames)
+        {
+            if (span.contains (range))
+                return range + (offset - span.getStart());
+            offset += span.getLength();
+        }
+        return {};
+    }
+
+    /** True for a cut within the track that damage kept out of the cache. */
+    bool failedToDecode (FrameRange range) const
+    {
+        return ! cachedFrames.empty() && ! range.isEmpty() && FrameRange (0, trackFrames).contains (range)
+               && ! rangeInReader (range);
+    }
 };
 
-VerifiedPreview openVerifiedPreview (juce::AudioFormatManager&, const juce::File&,
-                                     const std::optional<SourceVersion>& expectedVersion, FrameRange, bool looping,
-                                     const std::atomic_bool* cancelled = nullptr,
-                                     std::shared_ptr<const PreviewPcmWindow> loopCache = {});
-
-struct ExportResult
-{
-    juce::File file;
-    juce::String error;
-};
-
-std::vector<Region> failedExportCuts (const std::vector<Region>&, const std::vector<ExportResult>&);
-
-ExportResult exportRegion (std::unique_ptr<juce::AudioFormatReader>, FrameRange,
-                           const juce::File& destination, const std::atomic_bool* cancelled = nullptr);
-
-/** Deletes unfinished exports with CrateSnip's temporary filename format, such as those a power loss
-    leaves in the folder. Exports in progress keep their files open, so Windows protects them.
-    Returns how many were deleted.
+/** Decodes from an open source that has the given version. With an MP3 window, an MP3 is decoded
+    continuously through the window's cuts, and the reader holds only those parts of the track.
 */
-int deleteLeftoverExports (const juce::File& folder);
-
-std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion, const std::vector<Region>&,
-                                         const juce::File& folder, const std::atomic_bool* cancelled = nullptr);
+std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager&, const juce::File&,
+                                                        std::unique_ptr<SourceFileAccess>, const SourceVersion&,
+                                                        const std::atomic_bool* cancelled, AudioOpenError* failure,
+                                                        Mp3ReadWindow* mp3Window = nullptr);
 
 } // namespace cratesnip

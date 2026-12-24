@@ -44,6 +44,12 @@ cmake --build build --config Release --target CrateSnipTests
 .\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe
 ```
 
+### Keeping the code small
+
+Keep each class in one matching header and implementation pair. The app and test builds check a 500-line limit for each pair, including comments and blank lines. Standalone files and scripts each get the same limit. When a class grows, move a responsibility into its own class or module.
+
+Run `cmake -P cmake/CheckSourceSize.cmake` from the repository root to check sizes without compiling. The check covers CrateSnip sources, tests, the launcher and build scripts. It excludes JUCE and build output.
+
 ## Building the foobar2000 launcher
 
 Build the Release app, then download and extract the [foobar2000 SDK](https://www.foobar2000.org/SDK). Run the following command from the repo root in PowerShell.

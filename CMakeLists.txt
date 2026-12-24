@@ -18,30 +18,62 @@ juce_add_gui_app(CrateSnip
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE)
 
-target_sources(CrateSnip
-    PRIVATE
-        src/WindowsAudio.cpp
-        src/WindowsAudio.h
-        src/FlacExport.cpp
-        src/FlacExport.h
-        src/FoobarControl.h
-        src/FoobarRemote.cpp
-        src/FoobarRemote.h
-        src/EditorComponent.cpp
-        src/EditorComponent.h
-        src/Gapless.cpp
-        src/Gapless.h
-        src/LaunchRequest.cpp
-        src/LaunchRequest.h
-        src/Main.cpp
-        src/RegionAudio.cpp
-        src/RegionAudio.h
-        src/StereoDownmix.cpp
-        src/StereoDownmix.h
-        src/Mp3PreviewLoader.cpp
-        src/Mp3PreviewLoader.h
-        src/WaveformView.cpp
-        src/WaveformView.h)
+set(CRATE_SNIP_SOURCES
+    src/AiffAudio.cpp
+    src/AiffAudio.h
+    src/EditorComponent.cpp
+    src/EditorComponent.h
+    src/ExportController.cpp
+    src/ExportController.h
+    src/FlacExport.cpp
+    src/FlacExport.h
+    src/FoobarControl.h
+    src/FoobarRemote.cpp
+    src/FoobarRemote.h
+    src/Gapless.cpp
+    src/Gapless.h
+    src/LaunchRequest.cpp
+    src/LaunchRequest.h
+    src/Mp3Frames.cpp
+    src/Mp3Frames.h
+    src/Mp3PreviewLoader.cpp
+    src/Mp3PreviewLoader.h
+    src/Mp3Reader.cpp
+    src/Mp3Reader.h
+    src/PcmCache.cpp
+    src/PcmCache.h
+    src/PreviewPlayer.cpp
+    src/PreviewPlayer.h
+    src/Region.cpp
+    src/Region.h
+    src/RegionAudio.cpp
+    src/RegionAudio.h
+    src/RegionExport.cpp
+    src/RegionExport.h
+    src/RegionPanel.cpp
+    src/RegionPanel.h
+    src/RegionPreview.cpp
+    src/RegionPreview.h
+    src/SourceFile.cpp
+    src/SourceFile.h
+    src/StereoDownmix.cpp
+    src/StereoDownmix.h
+    src/SurroundChannels.cpp
+    src/SurroundChannels.h
+    src/TemporaryExport.cpp
+    src/TemporaryExport.h
+    src/WaveformView.cpp
+    src/WaveformView.h
+    src/WindowsAudio.cpp
+    src/WindowsAudio.h)
+
+target_sources(CrateSnip PRIVATE src/Main.cpp ${CRATE_SNIP_SOURCES})
+
+add_custom_target(CheckSourceSize
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSourceSize.cmake"
+    COMMENT "Checking CrateSnip source sizes"
+    VERBATIM)
+add_dependencies(CrateSnip CheckSourceSize)
 
 target_compile_definitions(CrateSnip
     PRIVATE
@@ -61,26 +93,27 @@ target_link_libraries(CrateSnip
 
 if(CRATE_SNIP_BUILD_TESTS)
     juce_add_console_app(CrateSnipTests PRODUCT_NAME "CrateSnipTests")
+    add_dependencies(CrateSnipTests CheckSourceSize)
 
     target_sources(CrateSnipTests
         PRIVATE
-            src/WindowsAudio.cpp
-            src/FlacExport.cpp
-            src/FoobarRemote.cpp
-            src/EditorComponent.cpp
-            src/Gapless.cpp
-            src/LaunchRequest.cpp
-            src/RegionAudio.cpp
-            src/StereoDownmix.cpp
-            src/Mp3PreviewLoader.cpp
-            src/WaveformView.cpp
+            ${CRATE_SNIP_SOURCES}
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
+            tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp
             tests/FoobarRemoteTests.cpp
+            tests/GaplessTestSupport.h
             tests/GaplessTests.cpp
             tests/LaunchRequestTests.cpp
+            tests/Mp3Benchmarks.cpp
+            tests/Mp3FrameTests.cpp
+            tests/Mp3PreviewProbe.cpp
+            tests/RegionAudioTestHelpers.h
             tests/RegionAudioTests.cpp
+            tests/RegionExportTests.cpp
+            tests/RegionPreviewTests.cpp
+            tests/SequentialCut.h
             tests/WaveformAlignmentProbe.cpp
             tests/WaveformViewTests.cpp)
 

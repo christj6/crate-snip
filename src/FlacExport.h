@@ -1,6 +1,11 @@
 #pragma once
 
-#include "RegionAudio.h"
+#include "Region.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <atomic>
+#include <optional>
 
 #if JUCE_USE_FLAC
 namespace cratesnip

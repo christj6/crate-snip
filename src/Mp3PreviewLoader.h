@@ -1,6 +1,6 @@
 #pragma once
 
-#include "RegionAudio.h"
+#include "RegionPreview.h"
 
 #include <juce_events/juce_events.h>
 
