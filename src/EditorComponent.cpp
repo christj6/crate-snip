@@ -22,7 +22,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
 {
     juce::Component* const components[] { &waveform, &trackTitle, &trackInfo, &selectionInfo, &folderInfo,
                                           &status, &zoomIn, &zoomOut, &fit, &playhead, &preview,
-                                          &loopPreview, &exportWav, &folderButton, &retryFailed, &pauseFoobar, &resumeFoobar,
+                                          &loopPreview, &exportAll, &folderButton, &retryFailed, &pauseFoobar, &resumeFoobar,
                                           &regionPanel };
     for (auto* component : components)
         addAndMakeVisible (component);
@@ -38,7 +38,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     playhead.onClick = [this] { waveform.showPlayhead(); };
     preview.onClick = [this] { player.toggle (regionPanel.selectedFrames()); };
     loopPreview.onClick = [this] { player.setLooping (loopPreview.getToggleState()); };
-    exportWav.onClick = [this] { exports.exportAll (regionPanel.getRegions()); };
+    exportAll.onClick = [this] { exports.exportAll (regionPanel.getRegions()); };
     retryFailed.onClick = [this] { exports.retryFailed(); };
     folderButton.onClick = [this] { exports.chooseFolder(); };
     pauseFoobar.onClick = [this]
@@ -283,12 +283,12 @@ void EditorComponent::updateControls()
     preview.setEnabled (regionPanel.selectedFrames().has_value());
     loopPreview.setEnabled (waveform.hasTrack());
     preview.setButtonText (player.isActive() ? "Stop preview" : "Preview");
-    const auto canExport = ! exports.isBusy();
-    folderButton.setEnabled (! loading && canExport);
-    exportWav.setEnabled (! regionPanel.getRegions().empty() && canExport);
+    const auto exportsIdle = ! exports.isBusy();
+    folderButton.setEnabled (! loading && exportsIdle);
+    exportAll.setEnabled (! regionPanel.getRegions().empty() && exportsIdle);
     const auto retryFolder = exports.getRetryFolder();
     retryFailed.setVisible (retryFolder.has_value());
-    retryFailed.setEnabled (retryFolder.has_value() && canExport);
+    retryFailed.setEnabled (retryFolder.has_value() && exportsIdle);
     if (retryFolder)
         retryFailed.setTooltip ("Retry with the original filenames in " + retryFolder->getFullPathName());
     const auto hasFoobar = foobar != nullptr && foobar->isAvailable();
@@ -339,7 +339,7 @@ void EditorComponent::resized()
     actions.removeFromLeft (8);
     loopPreview.setBounds (actions.removeFromLeft (132));
     actions.removeFromLeft (8);
-    exportWav.setBounds (actions.removeFromLeft (116));
+    exportAll.setBounds (actions.removeFromLeft (116));
     actions.removeFromLeft (8);
     folderButton.setBounds (actions.removeFromLeft (116));
     actions.removeFromLeft (8);

@@ -18,15 +18,15 @@ namespace cratesnip
 namespace
 {
 
-constexpr char decodedAacPrefix[] = "CrateSnip-AAC-";
-constexpr char decodedAacSuffix[] = ".tmp";
+constexpr char pcmCachePrefix[] = "CrateSnip-AAC-";
+constexpr char pcmCacheSuffix[] = ".tmp";
 
 bool hasDecodedCacheName (const juce::String& name)
 {
-    constexpr int idStart = sizeof (decodedAacPrefix) - 1;
+    constexpr int idStart = sizeof (pcmCachePrefix) - 1;
     constexpr int idEnd = idStart + static_cast<int> (2 * juce::Uuid::size());
-    constexpr int nameLength = idEnd + sizeof (decodedAacSuffix) - 1;
-    if (name.length() != nameLength || ! name.startsWith (decodedAacPrefix) || ! name.endsWith (decodedAacSuffix))
+    constexpr int nameLength = idEnd + sizeof (pcmCacheSuffix) - 1;
+    if (name.length() != nameLength || ! name.startsWith (pcmCachePrefix) || ! name.endsWith (pcmCacheSuffix))
         return false;
 
     // Uuid::toString emits lowercase hex with the version and variant of a generated UUID.
@@ -39,7 +39,7 @@ bool hasDecodedCacheName (const juce::String& name)
 DecodedAudio::DecodedAudio()
 {
     // Keep the existing cache filename pattern so the same startup cleanup handles all PCM caches.
-    const auto file = decodedAacFolder().getChildFile (decodedAacPrefix + juce::Uuid().toString() + decodedAacSuffix);
+    const auto file = pcmCacheFolder().getChildFile (pcmCachePrefix + juce::Uuid().toString() + pcmCacheSuffix);
     handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ | GENERIC_WRITE,
                           0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
 }
@@ -55,20 +55,20 @@ bool DecodedAudio::isOpen() const
     return handle != INVALID_HANDLE_VALUE;
 }
 
-bool DecodedAudio::append (const void* data, juce::uint32 count)
+bool DecodedAudio::append (const void* data, juce::uint32 bytes)
 {
     DWORD written = 0;
-    return WriteFile (handle, data, count, &written, nullptr) && written == count;
+    return WriteFile (handle, data, bytes, &written, nullptr) && written == bytes;
 }
 
-bool DecodedAudio::read (juce::int64 offset, void* data, juce::uint32 count) const
+bool DecodedAudio::read (juce::int64 byteOffset, void* data, juce::uint32 bytes) const
 {
     const std::lock_guard lock (mutex);
     LARGE_INTEGER position {};
-    position.QuadPart = offset;
+    position.QuadPart = byteOffset;
     DWORD received = 0;
     return SetFilePointerEx (handle, position, nullptr, FILE_BEGIN)
-        && ReadFile (handle, data, count, &received, nullptr) && received == count;
+        && ReadFile (handle, data, bytes, &received, nullptr) && received == bytes;
 }
 
 namespace
@@ -250,16 +250,16 @@ std::unique_ptr<juce::AudioFormatReader> DecodeCache::open (const SourceVersion&
     return std::make_unique<PcmReader> (std::move (pcm), decoderName);
 }
 
-juce::File decodedAacFolder()
+juce::File pcmCacheFolder()
 {
     return juce::File::getSpecialLocation (juce::File::tempDirectory);
 }
 
-int deleteLeftoverDecodedAac (const juce::File& folder)
+int deleteLeftoverPcmCaches (const juce::File& folder)
 {
     int deleted = 0;
     for (const auto& entry : juce::RangedDirectoryIterator (folder, false,
-                                                             juce::String (decodedAacPrefix) + "*" + decodedAacSuffix,
+                                                             juce::String (pcmCachePrefix) + "*" + pcmCacheSuffix,
                                                              juce::File::findFiles))
     {
         const auto& file = entry.getFile();

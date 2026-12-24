@@ -12,7 +12,7 @@ namespace cratesnip
 struct Mp3Header
 {
     int sampleRate;
-    int bytes;
+    int frameBytes;
     int samplesPerFrame;
     int xingOffset;
     bool hasCrc;

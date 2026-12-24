@@ -329,17 +329,17 @@ juce::Range<juce::int64> realAudioRange (const juce::AudioFormatReader& reader,
                                                                               * reader.sampleRate / info->timescale));
     };
 
-    const auto skip = toDecoded (info->skipFrames);
+    const auto skip = toDecoded (info->skip);
     if (! full.contains (skip))
         return full;
 
     const auto available = full.getEnd() - skip;
     auto length = available;
-    if (info->lengthFrames)
+    if (info->length)
     {
         // A negative length is relative to the decoded length (MP3's padding is recorded that way).
-        const auto recorded = *info->lengthFrames < 0 ? full.getEnd() + *info->lengthFrames
-                                                      : toDecoded (*info->lengthFrames);
+        const auto recorded = *info->length < 0 ? full.getEnd() + *info->length
+                                                : toDecoded (*info->length);
         if (recorded > 0)
             length = juce::jmin (available, recorded);
     }

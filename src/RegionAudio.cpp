@@ -195,7 +195,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
     if (! stream->setPosition (0))
         return {};
 
-    if (isAacInput (file))
+    if (hasAacExtension (file))
         return trimToRealAudio (openAacReader (file, std::move (stream), cancelled), gapless);
 
     // Keep JUCE's file-based decoder order, but decode from the verified file handle.
@@ -245,7 +245,7 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
        #endif
 
         // A truncated SSND can leave JUCE without a sound-data offset despite a valid COMM.
-        if (dynamic_cast<juce::AiffAudioFormat*> (format) != nullptr && ! readAiffSoundBytes (*stream, cancelled))
+        if (dynamic_cast<juce::AiffAudioFormat*> (format) != nullptr && ! countAiffSoundBytes (*stream, cancelled))
         {
             if (failure != nullptr)
                 *failure = { format->getFormatName(), cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff };
@@ -305,7 +305,7 @@ std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManag
     if (failure != nullptr)
         *failure = {};
 
-    const auto sharing = isAacInput (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
+    const auto sharing = hasAacExtension (file) ? SourceFileAccess::Sharing::blockWriters : SourceFileAccess::Sharing::allowWriters;
     auto stream = std::make_unique<SourceFileAccess> (file, sharing);
     const auto version = stream->version();
     if (! version)
@@ -325,7 +325,7 @@ AudioOpenError describeAudioOpenFailure (const juce::AudioFormatManager& formats
                  "Could not open a usable audio stream.\nReader used " + unusableReader->getFormatName() + "." };
 
     juce::StringArray candidates;
-    if (isAacInput (file))
+    if (hasAacExtension (file))
         candidates.add (aacDecoderName);
     else
         for (auto* format : formats)

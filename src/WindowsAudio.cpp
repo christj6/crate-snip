@@ -289,7 +289,7 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
 
 } // namespace
 
-bool isAacInput (const juce::File& file)
+bool hasAacExtension (const juce::File& file)
 {
     return file.hasFileExtension ("aac;adts;m4a;mp4");
 }

@@ -16,12 +16,12 @@ namespace cratesnip
 {
 
 /** Where temporary decoded PCM is kept while a window is open. */
-juce::File decodedAacFolder();
+juce::File pcmCacheFolder();
 
 /** Deletes leftover PCM caches with CrateSnip's generated filename format after a power loss or
     system crash. Windows protects caches that another window has open. Returns how many were deleted.
 */
-int deleteLeftoverDecodedAac (const juce::File& folder = decodedAacFolder());
+int deleteLeftoverPcmCaches (const juce::File& folder = pcmCacheFolder());
 
 // Cache a continuous decode because random seeks in the Windows Media reader can shift sample positions.
 std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioFormat&,
@@ -69,8 +69,8 @@ public:
     DecodedAudio& operator= (const DecodedAudio&) = delete;
 
     bool isOpen() const;
-    bool append (const void* data, juce::uint32 count);
-    bool read (juce::int64 offset, void* data, juce::uint32 count) const;
+    bool append (const void* data, juce::uint32 bytes);
+    bool read (juce::int64 byteOffset, void* data, juce::uint32 bytes) const;
 
     PcmFormat format;
     juce::int64 frames = 0;

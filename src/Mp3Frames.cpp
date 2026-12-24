@@ -72,7 +72,7 @@ bool hasXingHeader (juce::InputStream& stream, juce::int64 start, const Mp3Heade
 {
     const auto hasTag = [&] (int offset)
     {
-        if (offset + 4 > header.bytes || ! stream.setPosition (start + offset))
+        if (offset + 4 > header.frameBytes || ! stream.setPosition (start + offset))
             return false;
 
         std::array<char, 4> tag {};
@@ -195,11 +195,11 @@ std::optional<juce::int64> findNextMp3Frame (juce::InputStream& stream, juce::in
     while (++position <= last)
     {
         const auto header = readMp3Header (stream, position);
-        if (! header || header->sampleRate != sampleRate || header->bytes > end - position)
+        if (! header || header->sampleRate != sampleRate || header->frameBytes > end - position)
             continue;
 
         // Audio data can resemble a header, so require another frame or the end after it.
-        const auto next = position + header->bytes;
+        const auto next = position + header->frameBytes;
         if (next == end)
             return position;
         if (const auto following = readMp3Header (stream, next); following && following->sampleRate == sampleRate)
@@ -218,12 +218,12 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
         return {};
 
     const auto first = readMp3Header (stream, firstFrame);
-    if (! first || first->bytes > end - firstFrame || (index != nullptr && first->isLowRate()))
+    if (! first || first->frameBytes > end - firstFrame || (index != nullptr && first->isLowRate()))
         return {};
 
     const auto tagged = hasXingHeader (stream, firstFrame, *first);
     // Xing/Info is a metadata packet and contributes no decoded audio frames.
-    const auto audioStart = tagged ? firstFrame + first->bytes : firstFrame;
+    const auto audioStart = tagged ? firstFrame + first->frameBytes : firstFrame;
     bool skipDamage = false;
     if (tagged && ! first->isLowRate())
     {
@@ -257,10 +257,10 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
         // A decoder can return a full block for a final frame whose payload is missing.
         // Retain the end of the complete prefix even when the file cannot be indexed.
         if (truncatedAt != nullptr && header && header->sampleRate == first->sampleRate
-            && header->bytes > end - position)
+            && header->frameBytes > end - position)
             *truncatedAt = samples;
 
-        if (! header || header->sampleRate != first->sampleRate || header->bytes > end - position
+        if (! header || header->sampleRate != first->sampleRate || header->frameBytes > end - position
             || (! first->isLowRate() && ! skipDamage && header->mono != first->mono))
         {
             const auto resumed = skipDamage ? findNextMp3Frame (stream, position, tagStart, first->sampleRate) : std::nullopt;
@@ -284,7 +284,7 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
             }
             index->offsets.push_back (position);
         }
-        position += header->bytes;
+        position += header->frameBytes;
         samples += first->samplesPerFrame;
     }
 
