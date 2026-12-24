@@ -35,7 +35,8 @@ $surroundSignal = "aevalsrc=${surroundTones}:c=5.1:s=48000:d=1"
 # including an unexpected Pass, so update the expectation and docs/audio-formats.md together.
 function New-AudioFixture ([string] $File, [string] $Format, [string[]] $EncoderOptions,
                            [string] $Signal = $stereoSignal, [string] $ChannelLayout = '',
-                           [ValidateSet('Pass', 'No decoder', 'Could not open')] [string] $Expected = 'Pass') {
+                           [ValidateSet('Pass', 'No decoder', 'Could not open')] [string] $Expected = 'Pass',
+                           [ValidateSet('', 'Missing', 'Zero')] [string] $XingCount = '') {
     [pscustomobject]@{
         File = $File
         Format = $Format
@@ -43,7 +44,28 @@ function New-AudioFixture ([string] $File, [string] $Format, [string[]] $Encoder
         Signal = $Signal
         ChannelLayout = $ChannelLayout
         Expected = $Expected
+        XingCount = $XingCount
     }
+}
+
+# Removes the frame count from an MP3's Xing or Info header, or sets it to zero. The audio is unchanged.
+function Edit-XingCount ([string] $Path, [string] $Change) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes, 0, [Math]::Min($bytes.Length, 4096))
+    $tag = [regex]::Match($text, 'Xing|Info')
+    if (-not $tag.Success -or -not ($bytes[$tag.Index + 7] -band 1)) {
+        throw "$([IO.Path]::GetFileName($Path)) has no frame count to change."
+    }
+    $count = $tag.Index + 8
+    if ($Change -eq 'Zero') {
+        [Array]::Clear($bytes, $count, 4)
+    }
+    else {
+        # The fields after an absent count move up. 144 bytes cover them and the LAME tag.
+        $bytes[$tag.Index + 7] = $bytes[$tag.Index + 7] -band 0xFE
+        [Array]::Copy($bytes, $count + 4, $bytes, $count, 144)
+    }
+    [IO.File]::WriteAllBytes($Path, $bytes)
 }
 
 function Invoke-FormatProbe ([string[]] $ProbeArguments) {
@@ -111,10 +133,13 @@ elseif ($VorbisSurroundOnly) {
 elseif ($Flac51LayoutsOnly) {
     # FFmpeg's 5.1 uses the back speakers (WAV mask 0x3F). 5.1(side) uses the side speakers (0x60F).
     $flacOptions = @('-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24')
+    $signal50 = "aevalsrc=$((220, 330, 440, 550, 660 | ForEach-Object { "0.15*sin(2*PI*$($_)*t)" }) -join '|'):c=5.0:s=48000:d=1"
     $sideSignal = $surroundSignal.Replace(':c=5.1:', ':c=5.1(side):')
     $cases = @(
         New-AudioFixture 'surround51.flac' 'FLAC 5.1' $flacOptions -Signal $surroundSignal -ChannelLayout '5.1'
         New-AudioFixture 'surround51-side.flac' 'FLAC 5.1 tagged with side speakers' ($flacOptions + @('-metadata', 'WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x060F')) -Signal $sideSignal -ChannelLayout '5.1(side)'
+        New-AudioFixture 'surround50.flac' 'FLAC 5.0' $flacOptions -Signal $signal50 -ChannelLayout '5.0'
+        New-AudioFixture 'surround50-side.flac' 'FLAC 5.0 tagged with side speakers' ($flacOptions + @('-metadata', 'WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x0607')) -Signal $signal50.Replace(':c=5.0:', ':c=5.0(side):') -ChannelLayout '5.0(side)'
     )
 }
 elseif ($Surround61And71Only) {
@@ -131,6 +156,7 @@ elseif ($Surround61And71Only) {
         New-AudioFixture 'surround61.flac' 'FLAC 6.1' $flacOptions -Signal $signal61 -ChannelLayout '6.1'
         New-AudioFixture 'surround61-back.flac' 'FLAC 6.1 with explicit back speakers' $taggedFlacOptions -Signal $signal61Back -ChannelLayout '6.1(back)'
         New-AudioFixture 'surround71.flac' 'FLAC 7.1' $flacOptions -Signal $signal71 -ChannelLayout '7.1'
+        New-AudioFixture 'surround61.opus' 'Ogg Opus 6.1' @('-c:a', 'libopus', '-mapping_family', '1') -Signal $signal61 -ChannelLayout '6.1'
         New-AudioFixture 'surround71.opus' 'Ogg Opus 7.1' @('-c:a', 'libopus', '-mapping_family', '1') -Signal $signal71 -ChannelLayout '7.1'
         New-AudioFixture 'surround61.ogg' 'Ogg Vorbis 6.1' @('-c:a', 'libvorbis') -Signal $signal61 -ChannelLayout '6.1'
         New-AudioFixture 'surround71.ogg' 'Ogg Vorbis 7.1' @('-c:a', 'libvorbis') -Signal $signal71 -ChannelLayout '7.1'
@@ -142,6 +168,8 @@ elseif ($Mp3TimingOnly) {
         New-AudioFixture 'mp3-22050-tagged.mp3' 'MP3 22.05 kHz with gapless metadata' @('-c:a', 'libmp3lame', '-b:a', '64k') -Signal $taggedSignal
         New-AudioFixture 'mp3-22050-vbr-tagless.mp3' 'MP3 22.05 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal $taggedSignal
         New-AudioFixture 'mp3-44100-vbr-tagless.mp3' 'MP3 44.1 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal 'sine=frequency=437:sample_rate=44100:duration=9'
+        New-AudioFixture 'mp3-44100-vbr-no-count.mp3' 'MP3 44.1 kHz VBR with no Xing frame count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount Missing
+        New-AudioFixture 'mp3-44100-vbr-zero-count.mp3' 'MP3 44.1 kHz VBR with a zero Xing frame count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount Zero
         foreach ($rate in 22050, 8000, 48000) {
             $signal = "aevalsrc=0.4*sin(2*PI*351*t)|0.25*sin(2*PI*571*t):s=$($rate):d=4"
             $encoder = @('-c:a', 'libmp3lame', '-b:a', '64k', '-write_xing', '0', '-id3v2_version', '0')
@@ -200,6 +228,11 @@ try {
                 & $ffmpeg -hide_banner -loglevel error -nostdin -y -i $path -map 0:a:0 -c:a pcm_f32le $reference
                 if ($LASTEXITCODE -ne 0) {
                     throw "FFmpeg could not decode the reference WAV for $([IO.Path]::GetFileName($path))."
+                }
+                # Decode the reference first, because FFmpeg needs the frame count to trim the padding.
+                $change = ($cases | Where-Object { $_.File -eq [IO.Path]::GetFileName($path) }).XingCount
+                if ($change) {
+                    Edit-XingCount $path $change
                 }
                 Invoke-FormatProbe -ProbeArguments @($probe, $path, $reference)
             }

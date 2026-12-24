@@ -113,6 +113,7 @@ constexpr juce::uint32 mpeg1Mono = 0xfffb90c0;         // 44.1 kHz, 128 kbps, mo
 constexpr juce::uint32 mpeg1At48k = 0xfffb9400;        // 48 kHz, 128 kbps: 384 bytes.
 constexpr juce::uint32 mpeg2Stereo = 0xfff39000;       // 22.05 kHz, 80 kbps: 261 bytes.
 constexpr juce::uint32 mpeg2Mono = 0xfff390c0;         // 22.05 kHz, 80 kbps, mono: 261 bytes.
+constexpr juce::uint32 mpeg1LowBitrate = 0xfffb1000;   // 44.1 kHz, 32 kbps: 104 bytes.
 constexpr juce::uint32 layer2Stereo = 0xfffd9000;      // MPEG-1 Layer II.
 
 int frameBytes (juce::uint32 header)
@@ -121,13 +122,14 @@ int frameBytes (juce::uint32 header)
     {
         case mpeg1StereoPadded: return 418;
         case mpeg1At48k:        return 384;
+        case mpeg1LowBitrate:   return 104;
         case mpeg2Stereo:
         case mpeg2Mono:         return 261;
         default:                return 417;
     }
 }
 
-juce::MemoryBlock mpegFrame (juce::uint32 header, bool xing = false)
+juce::MemoryBlock mpegFrame (juce::uint32 header, bool xing = false, std::optional<juce::uint32> xingFrames = {})
 {
     juce::MemoryBlock frame (static_cast<size_t> (frameBytes (header)), true);
     auto* bytes = static_cast<juce::uint8*> (frame.getData());
@@ -137,7 +139,14 @@ juce::MemoryBlock mpegFrame (juce::uint32 header, bool xing = false)
     {
         const auto mpeg1 = ((header >> 19) & 3) == 3;
         const auto mono = ((header >> 6) & 3) == 3;
-        std::memcpy (bytes + 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17)), "Xing", 4);
+        auto* tag = bytes + 4 + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+        std::memcpy (tag, "Xing", 4);
+        if (xingFrames)
+        {
+            tag[7] = 1;
+            for (int i = 0; i < 4; ++i)
+                tag[8 + i] = static_cast<juce::uint8> (*xingFrames >> (24 - 8 * i));
+        }
     }
     return frame;
 }
@@ -192,6 +201,25 @@ juce::MemoryBlock apeTag (const juce::MemoryBlock& item, bool withHeader)
     };
     return withHeader ? join ({ part (true), item, part (false) })
                       : join ({ item, part (false) });
+}
+
+void testMp3Priming (const std::function<void (bool, const char*)>& check)
+{
+   #if JUCE_USE_MP3AUDIOFORMAT
+    // A 32 kbps frame holds 68 reservoir bytes, so priming needs eight frames before the anchor.
+    juce::MemoryInputStream stream (frames (mpeg1LowBitrate, 100), true);
+    const auto index = cratesnip::indexStandardMp3Frames (stream, 0, nullptr);
+    juce::MP3AudioFormat format;
+    const auto startFor = [&] (int frame) -> juce::int64
+    {
+        const auto primed = index ? cratesnip::openPrimedMp3Reader (format, stream, *index, frame * 1152) : std::nullopt;
+        return primed ? primed->rawStart : -1;
+    };
+    check (startFor (6) == 0, "a cut with too few frames before it decodes from the beginning");
+    check (startFor (90) == 84 * 1152, "a later cut in the same file seeks close to its start");
+   #else
+    juce::ignoreUnused (check);
+   #endif
 }
 
 void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
@@ -304,8 +332,22 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
     check (! count (join ({ frames (mpeg1Stereo, 5), frames (mpeg1At48k, 5) }), 0),
            "a sample-rate change falls back to the native length");
 
-    const auto xingFirst = join ({ mpegFrame (mpeg1Stereo, true), plain });
-    check (! count (xingFirst, 0), "an MPEG-1 Xing/Info header leaves the length to the native reader");
+    const auto withXing = [&] (std::optional<juce::uint32> recorded, const juce::MemoryBlock& audio)
+    {
+        return join ({ mpegFrame (mpeg1Stereo, true, recorded), audio });
+    };
+    check (! count (withXing (10, plain), 0), "a plausible MPEG-1 Xing/Info frame count leaves the length to the native reader");
+    for (const auto recorded : { std::optional<juce::uint32>(), std::optional<juce::uint32> (0u), std::optional<juce::uint32> (0x55555555u) })
+    {
+        const auto recounted = count (withXing (recorded, plain), 0);
+        check (recounted && recounted->samples == 11520 && recounted->bytes.getStart() == 417,
+               "a missing, zero or impossible Xing/Info frame count is replaced by counting the audio frames");
+    }
+    const auto damaged = join ({ plain, juce::MemoryBlock (1000, true), plain });
+    const auto pastDamage = count (withXing ({}, damaged), 0);
+    check (pastDamage && pastDamage->samples == 2 * 11520, "counting without a Xing/Info frame count continues past damage");
+    const auto cutShort = count (withXing ({}, truncated), 0);
+    check (cutShort && cutShort->samples == 9 * 1152, "a truncated last frame is left out when Xing/Info has no frame count");
 
     // countMp3Frames on low-rate streams
     const auto lowRate = frames (mpeg2Stereo, 20);
@@ -326,6 +368,8 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
 
     const auto lowMixed = count (join ({ frames (mpeg2Stereo, 5), frames (mpeg2Mono, 5) }), 0);
     check (lowMixed && lowMixed->samples == 10 * 576, "MPEG-2 frames count across a stereo and mono switch");
+
+    testMp3Priming (check);
 
     // Failure handling
     check (! count (plain, 1), "a first frame offset that isn't a header counts nothing");

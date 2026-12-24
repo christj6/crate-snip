@@ -500,21 +500,45 @@ bool appendDecodedRange (DecodedAudio& pcm, juce::AudioFormatReader& reader, Fra
     return true;
 }
 
-std::shared_ptr<const DecodedAudio> decodeSequentially (juce::AudioFormatReader& reader,
-                                                       std::span<const FrameRange> wanted,
-                                                       const SourceFileAccess& source, const SourceVersion& version,
-                                                       const std::atomic_bool* cancelled)
+struct SequentialDecode
+{
+    std::shared_ptr<const DecodedAudio> audio;
+    size_t completeRanges = 0;
+};
+
+// Keeps the ranges before the first one that can't be read. A forward decode can't continue past it.
+SequentialDecode decodeAvailableRanges (juce::AudioFormatReader& reader, std::span<const FrameRange> wanted,
+                                        const SourceFileAccess& source, const SourceVersion& version,
+                                        const std::atomic_bool* cancelled)
 {
     auto pcm = createPcmCache (reader);
     if (pcm == nullptr)
         return {};
 
+    size_t complete = 0;
     juce::int64 position = 0;
     for (const auto range : wanted)
+    {
+        const auto framesBefore = pcm->frames;
         if (! appendDecodedRange (*pcm, reader, range, position, cancelled))
-            return {};
+        {
+            pcm->frames = framesBefore; // Leave out the part of this range that was decoded.
+            break;
+        }
+        ++complete;
+    }
 
-    return source.version() == version ? pcm : nullptr;
+    if ((cancelled != nullptr && cancelled->load()) || source.version() != version)
+        return {};
+    return { std::move (pcm), complete };
+}
+
+std::shared_ptr<const DecodedAudio> decodeSequentially (juce::AudioFormatReader& reader, FrameRange wanted,
+                                                       const SourceFileAccess& source, const SourceVersion& version,
+                                                       const std::atomic_bool* cancelled)
+{
+    auto decoded = decodeAvailableRanges (reader, { &wanted, 1 }, source, version, cancelled);
+    return decoded.completeRanges == 1 ? std::move (decoded.audio) : nullptr;
 }
 
 } // namespace
@@ -576,15 +600,15 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
         if (reader == nullptr)
             return {};
         const auto* source = stream.release(); // The reader now owns the verified stream.
-        const std::array ranges { FrameRange { 0, juce::jmax (juce::int64 { 0 }, reader->lengthInSamples) } };
-        return decodeSequentially (*reader, ranges, *source, version, cancelled);
+        const FrameRange all { 0, juce::jmax (juce::int64 { 0 }, reader->lengthInSamples) };
+        return decodeSequentially (*reader, all, *source, version, cancelled);
     });
 }
 
-std::unique_ptr<juce::AudioFormatReader> cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader& reader,
-                                                      SourceFileAccess& source, const SourceVersion& version,
-                                                      std::span<const FrameRange> wanted, const Mp3FrameIndex* index,
-                                                      const std::atomic_bool* cancelled)
+CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader& reader,
+                              SourceFileAccess& source, const SourceVersion& version,
+                              std::span<const FrameRange> wanted, const Mp3FrameIndex* index,
+                              const std::atomic_bool* cancelled)
 {
     if (index != nullptr && index->audio.samples == reader.lengthInSamples && index->audio.sampleRate == reader.sampleRate)
     {
@@ -594,13 +618,19 @@ std::unique_ptr<juce::AudioFormatReader> cacheMp3Audio (juce::AudioFormat& forma
         if (pcm == nullptr)
             return {};
 
+        std::optional<PrimedMp3Reader> primed;
+        juce::int64 position = 0;
         for (const auto range : wanted)
         {
             if (cancelled != nullptr && cancelled->load())
                 return {};
 
-            auto primed = openPrimedMp3Reader (format, source, *index, range.getStart());
-            juce::int64 position = 0;
+            // Adjacent ranges continue the same decode.
+            if (! primed || range.getStart() != primed->rawStart + position)
+            {
+                primed = openPrimedMp3Reader (format, source, *index, range.getStart());
+                position = 0;
+            }
             if (! primed || primed->reader->numChannels != reader.numChannels
                 || primed->reader->sampleRate != reader.sampleRate
                 || ! appendDecodedRange (*pcm, *primed->reader, range - primed->rawStart, position, cancelled))
@@ -613,13 +643,13 @@ std::unique_ptr<juce::AudioFormatReader> cacheMp3Audio (juce::AudioFormat& forma
         if (! source.setPosition (filePosition) || source.version() != version)
             return {};
         if (pcm != nullptr)
-            return std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName());
+            return { std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName()), wanted.size() };
     }
 
-    if (auto pcm = decodeSequentially (reader, wanted, source, version, cancelled))
-        return std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName());
-
-    return {};
+    auto decoded = decodeAvailableRanges (reader, wanted, source, version, cancelled);
+    if (decoded.completeRanges == 0)
+        return {};
+    return { std::make_unique<PcmReader> (std::move (decoded.audio), reader.getFormatName()), decoded.completeRanges };
 }
 
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat& format, SourceFileAccess& stream,
@@ -642,8 +672,7 @@ std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat
         if (reader == nullptr)
             return {};
         audio.release(); // The decoder owns the substream. The verified file stays open here.
-        const std::array ranges { FrameRange { 0, frames->samples } };
-        return decodeSequentially (*reader, ranges, stream, version, cancelled);
+        return decodeSequentially (*reader, { 0, frames->samples }, stream, version, cancelled);
     });
 }
 

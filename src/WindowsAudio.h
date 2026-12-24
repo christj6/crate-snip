@@ -30,11 +30,18 @@ std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioForm
 
 struct Mp3FrameIndex;
 
+struct CachedMp3Audio
+{
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    size_t completeRanges = 0; // How many of the wanted ranges the reader holds, counted from the first.
+};
+
 // Pack ordered, disjoint raw sample ranges into one PCM stream, using the compressed index when available.
-std::unique_ptr<juce::AudioFormatReader> cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader& reader,
-                                                      SourceFileAccess& source, const SourceVersion& version,
-                                                      std::span<const FrameRange> wanted, const Mp3FrameIndex* index,
-                                                      const std::atomic_bool* cancelled);
+// Damage ends the stream after the last complete range. Cancellation or a changed source returns no reader.
+CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader& reader,
+                              SourceFileAccess& source, const SourceVersion& version,
+                              std::span<const FrameRange> wanted, const Mp3FrameIndex* index,
+                              const std::atomic_bool* cancelled);
 
 // Decode indexed low-rate MP3 frames without JUCE's 1152-sample seek assumption.
 std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&,

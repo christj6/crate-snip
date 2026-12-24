@@ -122,6 +122,7 @@ int probeAudioFormats (const juce::StringArray& files, const juce::String& refer
 int probeOnsets (const juce::StringArray& files);
 int probeMp3Timing (const juce::String& mp3Path, const juce::String& referencePath);
 int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd);
+int probeWaveformAlignment (const juce::String& mp3Path);
 int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPath, int iterations);
 int benchmarkMp3Loops (const juce::String& mp3Path, int iterations);
 
@@ -140,6 +141,16 @@ int wmain (int argc, wchar_t* argv[])
             return 1;
         }
         return probeMp3PreviewAccuracy (argv[2], nearEnd);
+    }
+
+    if (command == "--probe-waveform-alignment")
+    {
+        if (argc != 3)
+        {
+            std::cerr << "Specify an MP3 fixture with an attack at two seconds.\n";
+            return 1;
+        }
+        return probeWaveformAlignment (argv[2]);
     }
 
     if (command == "--benchmark-mp3-loops")

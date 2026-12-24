@@ -612,6 +612,8 @@ int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPa
     const auto nearEnd = startsAt (late);
     const std::vector<juce::int64> overlapping { late + 3 * stride / 5, early, late + stride / 5, late,
                                                 early + stride / 5, late + stride / 5, early + 2 * stride / 5 };
+    // The first cut starts where few frames precede it to prime the decoder. The second must still seek.
+    const std::vector<juce::int64> farApart { 6000, late };
 
     juce::Array<juce::var> rows;
     const auto exportBatch = [&] (const juce::String& batch, int iteration, const std::vector<juce::int64>& starts)
@@ -682,6 +684,7 @@ int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPa
     {
         exportBatch ("near-start", iteration, nearStart);
         exportBatch ("near-end", iteration, nearEnd);
+        exportBatch ("far-apart", iteration, farApart);
     }
     exportBatch ("overlap-and-reorder", 1, overlapping);
 

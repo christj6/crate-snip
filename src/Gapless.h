@@ -48,7 +48,10 @@ struct Mp3FrameCount
 /** Locates the first Layer III frame and distinguishes MPEG-1 from MPEG-2/2.5. */
 std::optional<Mp3Start> findMp3Start (juce::InputStream&);
 
-/** Counts complete audio frames. MPEG-1 files with a Xing/Info header use the native reader's length. */
+/** Counts complete audio frames. Returns nothing for an MPEG-1 file whose Xing/Info header holds a
+    plausible frame count, where the native reader's length applies. When that count is missing, zero or
+    impossible, the native length is meaningless, so this counts past any damage instead.
+*/
 std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
                                             const std::atomic_bool* cancelled);
 
@@ -56,7 +59,6 @@ struct Mp3FrameIndex
 {
     Mp3FrameCount audio;
     std::vector<juce::int64> offsets;
-    bool tagged;
 };
 
 /** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags. */
@@ -69,7 +71,9 @@ struct PrimedMp3Reader
     juce::int64 rawStart;
 };
 
-/** Opens a forward-only decode near the cut. The caller retains ownership of the source stream. */
+/** Opens a forward-only decode near the cut, or from the beginning when too little audio precedes the
+    cut to prime the decoder. The caller retains ownership of the source stream.
+*/
 std::optional<PrimedMp3Reader> openPrimedMp3Reader (juce::AudioFormat&, juce::InputStream&,
                                                    const Mp3FrameIndex&, juce::int64 rawCutStart);
 
