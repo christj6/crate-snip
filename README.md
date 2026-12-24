@@ -23,7 +23,7 @@ If some cuts fail because of a temporary problem, such as a disconnected drive, 
 
 CrateSnip is a standalone JUCE app with a small native foobar2000 launcher. The launcher reads the selected track and passes the playhead when that track is playing. Pause and Resume talk directly to the foobar2000 instance that opened the editor, including portable copies. Both controls require the native launcher. Preview and export share the same sample-frame boundaries. Keeping the audio reader separate from the editor leaves room to use foobar2000’s decoders later. [foobar2000 SDK](https://www.foobar2000.org/SDK) · [JUCE](https://juce.com/)
 
-Preview uses the default stereo output. Each track window keeps its own regions until it closes. CrateSnip asks before discarding markers or cancelling an active export when you close the window.
+Preview uses the default stereo output. Tracks with more than two channels, such as 5.1, are mixed down for preview: the centre and surround speakers come in at -3 dB and LFE is left out. Exports keep every channel. Each track window keeps its own regions until it closes. CrateSnip asks before discarding markers or cancelling an active export when you close the window.
 
 ## Building
 

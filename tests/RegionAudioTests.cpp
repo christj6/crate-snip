@@ -1,4 +1,5 @@
 #include "RegionAudio.h"
+#include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -427,6 +428,22 @@ void testUnlabeledSurroundExport (const std::function<void (bool, const char*)>&
                     for (int frame = 0; frame < exported.getNumSamples(); ++frame)
                         matches = matches && near (exported.getSample (channel, frame), samples.getSample (channel, frame + start));
             }
+            if (matches && format.getFormatName() == juce::WavAudioFormat().getFormatName())
+            {
+                auto before = cratesnip::makePreviewSource (openWav (source.getFile()), region, false);
+                auto after = cratesnip::makePreviewSource (openWav (result.file), { 0, region.getLength() }, false);
+                bool sameMix = before != nullptr && after != nullptr;
+                if (sameMix)
+                {
+                    juce::AudioBuffer<float> original (2, 8), saved (2, 8);
+                    before->getNextAudioBlock ({ &original, 0, 8 });
+                    after->getNextAudioBlock ({ &saved, 0, 8 });
+                    for (int side = 0; side < 2; ++side)
+                        for (int frame = 0; frame < 8; ++frame)
+                            sameMix = sameMix && near (original.getSample (side, frame), saved.getSample (side, frame));
+                }
+                check (sameMix, "unlabeled WAVs have the same stereo preview before and after export");
+            }
             rendered.reset();
             if (result.file.existsAsFile())
                 result.file.deleteFile();
@@ -787,6 +804,17 @@ int runRegionAudioTests()
     testTruncatedAiffExport (folder, check);
     testAiffSampleDepth (folder, check);
     testUnlabeledSurroundExport (check);
+
+    const auto gains = cratesnip::stereoDownmixGains (juce::AudioChannelSet::fromWaveChannelMask (0x3f), 6);
+    constexpr float front = 1.0f / (1.0f + 2.0f * 0.70710678f);
+    constexpr float surround = front * 0.70710678f;
+    const float expected[6][2] { { front, 0 }, { 0, front }, { surround, surround },
+                                 { 0, 0 }, { surround, 0 }, { 0, surround } };
+    bool correct = gains.size() == 6;
+    for (size_t ch = 0; correct && ch < 6; ++ch)
+        for (size_t side = 0; side < 2; ++side)
+            correct = correct && near (gains[ch][side], expected[ch][side]);
+    check (correct, "5.1 preview normalizes each side, centers dialogue and omits LFE");
 
     const std::vector<cratesnip::Region> cuts {
         { { 0, 3 }, "Artist - Title - 01.wav", "Shared" },

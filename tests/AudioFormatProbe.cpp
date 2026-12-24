@@ -1,6 +1,7 @@
 #include "RegionAudio.h"
 #include "Gapless.h"
 #include "Mp3PreviewLoader.h"
+#include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -110,6 +111,20 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     juce::AudioBuffer<float> audition (previewChannels, count);
     preview.source->getNextAudioBlock ({ &audition, 0, count });
 
+    // Use the independent WAV's speaker positions when checking the stereo preview.
+    auto expectedPreview = decoded;
+    if (channels > 2)
+    {
+        const auto layout = expectedWavMask != 0 ? juce::AudioChannelSet::fromWaveChannelMask (expectedWavMask)
+                                                 : reader->getChannelLayout();
+        const auto gains = cratesnip::stereoDownmixGains (layout, channels);
+        expectedPreview.setSize (2, count);
+        expectedPreview.clear();
+        for (int output = 0; output < 2; ++output)
+            for (int channel = 0; channel < channels; ++channel)
+                expectedPreview.addFrom (output, 0, decoded, channel, 0, count, gains[static_cast<size_t> (channel)][static_cast<size_t> (output)]);
+    }
+
     juce::TemporaryFile output (".wav");
     const auto saved = cratesnip::exportRegions (file, *version, { { cut, output.getFile().getFileName(), {} } },
                                                 output.getFile().getParentDirectory());
@@ -141,7 +156,7 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
         {
             const auto sample = decoded.getSample (channel, frame);
             if (previewMismatch.isEmpty() && channel < previewChannels
-                && ! (std::abs (audition.getSample (channel, frame) - sample) <= tolerance))
+                && ! (std::abs (audition.getSample (channel, frame) - expectedPreview.getSample (channel, frame)) <= tolerance))
                 previewMismatch = "Preview channel " + juce::String (channel + 1)
                                 + " differed from the reference at frame " + juce::String (start + frame) + ".";
 
@@ -379,6 +394,34 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
 
+    // The zoomed-in waveform reads the track at arbitrary positions. Out-of-order reads must still
+    // match the continuous decode; JUCE's own MP3 seek can land a frame away.
+    int randomAccessMismatches = 0;
+    if (auto track = cratesnip::openAudioReader (formats, file))
+    {
+        for (const auto start : { boundary + 1, boundary - 1, boundary })
+        {
+            juce::AudioBuffer<float> read (channels, longestCut);
+            if (! track->read (&read, 0, longestCut, start, true, true))
+            {
+                randomAccessMismatches += channels * longestCut;
+                continue;
+            }
+            const auto offset = static_cast<int> (start - firstStart);
+            for (int channel = 0; channel < channels; ++channel)
+                for (int frame = 0; frame < longestCut; ++frame)
+                    if (! juce::exactlyEqual (read.getSample (channel, frame), reference.getSample (channel, offset + frame)))
+                        ++randomAccessMismatches;
+        }
+    }
+    else
+    {
+        randomAccessMismatches = 1;
+    }
+    if (randomAccessMismatches != 0)
+        std::cerr << "Out-of-order reads of the track differ from the continuous decode in "
+                  << randomAccessMismatches << " samples.\n";
+
     struct PreviewCase
     {
         int frames;
@@ -386,7 +429,7 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
     };
 
     juce::Array<juce::var> results;
-    bool everyCaseMatched = true;
+    bool everyCaseMatched = randomAccessMismatches == 0;
     for (const auto start : { boundary - 1, boundary, boundary + 1 })
     {
         for (const auto mode : { PreviewCase { longestCut, false }, PreviewCase { 4096, true }, PreviewCase { 4097, true } })
