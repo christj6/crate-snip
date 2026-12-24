@@ -36,7 +36,7 @@ $surroundSignal = "aevalsrc=${surroundTones}:c=5.1:s=48000:d=1"
 function New-AudioFixture ([string] $File, [string] $Format, [string[]] $EncoderOptions,
                            [string] $Signal = $stereoSignal, [string] $ChannelLayout = '',
                            [ValidateSet('Pass', 'No decoder', 'Could not open')] [string] $Expected = 'Pass',
-                           [ValidateSet('', 'Missing', 'Zero')] [string] $XingCount = '') {
+                           [ValidateSet('', 'Missing', 'Zero', 'TooSmall', 'TooLarge')] [string] $XingCount = '') {
     [pscustomobject]@{
         File = $File
         Format = $Format
@@ -48,7 +48,7 @@ function New-AudioFixture ([string] $File, [string] $Format, [string[]] $Encoder
     }
 }
 
-# Removes the frame count from an MP3's Xing or Info header, or sets it to zero. The audio is unchanged.
+# Change only the Xing or Info frame count. Keep the audio and encoder delay and padding intact.
 function Edit-XingCount ([string] $Path, [string] $Change) {
     $bytes = [IO.File]::ReadAllBytes($Path)
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes, 0, [Math]::Min($bytes.Length, 4096))
@@ -57,8 +57,10 @@ function Edit-XingCount ([string] $Path, [string] $Change) {
         throw "$([IO.Path]::GetFileName($Path)) has no frame count to change."
     }
     $count = $tag.Index + 8
-    if ($Change -eq 'Zero') {
-        [Array]::Clear($bytes, $count, 4)
+    if ($Change -ne 'Missing') {
+        $value = switch ($Change) { 'Zero' { 0 } 'TooSmall' { 3 } 'TooLarge' { 0x55555555 } }
+        $encodedCount = [BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder([int]$value))
+        [Array]::Copy($encodedCount, 0, $bytes, $count, 4)
     }
     else {
         # The fields after an absent count move up. 144 bytes cover them and the LAME tag.
@@ -170,6 +172,8 @@ elseif ($Mp3TimingOnly) {
         New-AudioFixture 'mp3-44100-vbr-tagless.mp3' 'MP3 44.1 kHz VBR without a Xing header' @('-c:a', 'libmp3lame', '-q:a', '4', '-write_xing', '0', '-id3v2_version', '0') -Signal 'sine=frequency=437:sample_rate=44100:duration=9'
         New-AudioFixture 'mp3-44100-vbr-no-count.mp3' 'MP3 44.1 kHz VBR with no Xing frame count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount Missing
         New-AudioFixture 'mp3-44100-vbr-zero-count.mp3' 'MP3 44.1 kHz VBR with a zero Xing frame count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount Zero
+        New-AudioFixture 'mp3-44100-vbr-small-count.mp3' 'MP3 44.1 kHz VBR with a stale short Xing count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount TooSmall
+        New-AudioFixture 'mp3-44100-vbr-large-count.mp3' 'MP3 44.1 kHz VBR with an impossible Xing count' @('-c:a', 'libmp3lame', '-q:a', '4') -Signal $wmaSignal -XingCount TooLarge
         foreach ($rate in 22050, 8000, 48000) {
             $signal = "aevalsrc=0.4*sin(2*PI*351*t)|0.25*sin(2*PI*571*t):s=$($rate):d=4"
             $encoder = @('-c:a', 'libmp3lame', '-b:a', '64k', '-write_xing', '0', '-id3v2_version', '0')

@@ -61,9 +61,12 @@ struct Mp3FrameIndex
     std::vector<juce::int64> offsets;
 };
 
-/** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags. */
+/** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags.
+    If the last frame is incomplete, truncatedAt receives the raw sample count before it.
+*/
 std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream&, juce::int64 firstFrame,
-                                                    const std::atomic_bool* cancelled);
+                                                    const std::atomic_bool* cancelled,
+                                                    std::optional<juce::int64>* truncatedAt = nullptr);
 
 struct PrimedMp3Reader
 {

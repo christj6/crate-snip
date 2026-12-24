@@ -249,6 +249,36 @@ void testMp3FrameScanning (const std::function<void (bool, const char*)>& check)
 
     // countMp3Frames on standard-rate streams without Xing/Info
     const auto plain = frames (mpeg1Stereo, 10);
+
+   #if JUCE_USE_MP3AUDIOFORMAT
+    // At maximum zoom several adjacent pixels query the same audio sample.
+    struct CountingInput final : juce::MemoryInputStream
+    {
+        using juce::MemoryInputStream::MemoryInputStream;
+        int read (void* dest, int size) override
+        {
+            ++reads;
+            return juce::MemoryInputStream::read (dest, size);
+        }
+        int reads = 0;
+    };
+
+    auto countingStream = std::make_unique<CountingInput> (plain, false);
+    auto& input = *countingStream;
+    const auto index = cratesnip::indexStandardMp3Frames (input, 0, nullptr);
+    std::unique_ptr<juce::InputStream> stream (std::move (countingStream));
+    auto waveform = index ? cratesnip::openRandomAccessMp3Reader (
+                                stream, std::make_shared<cratesnip::Mp3FrameIndex> (*index)) : nullptr;
+    check (waveform != nullptr, "open indexed waveform for repeated pixel reads");
+    if (waveform != nullptr)
+    {
+        juce::Range<float> levels[2];
+        waveform->readMaxLevels (1234, 1, levels, 2);
+        const auto initialReads = input.reads;
+        waveform->readMaxLevels (1234, 1, levels, 2);
+        check (input.reads == initialReads, "a duplicate waveform pixel does not reopen the MP3 decoder");
+    }
+   #endif
     const auto counted = count (plain, 0);
     check (counted && counted->samples == 11520 && counted->sampleRate == 44100
            && counted->bytes == juce::Range<juce::int64> (0, static_cast<juce::int64> (plain.getSize())),

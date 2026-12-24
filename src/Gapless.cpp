@@ -99,9 +99,10 @@ std::optional<GaplessInfo> readLameTag (juce::InputStream& stream)
     const juce::int64 encoderDelay = (delays[0] << 4) | (delays[1] >> 4);
     const juce::int64 padding = ((delays[1] & 0x0f) << 8) | delays[2];
 
-    // Prefer the recorded frame count. Without it, subtract padding from the decoded length.
-    const juce::int64 samplesPerFrame = mpeg1 ? 1152 : 576;
-    if (audioFrames && *audioFrames * samplesPerFrame > encoderDelay + padding)
+    // MPEG-1 uses the scanned length. A stale positive Xing count must not override it
+    // when we trim the padding. Low-rate streams record 576 samples per audio frame.
+    constexpr juce::int64 samplesPerFrame = 576;
+    if (! mpeg1 && audioFrames && *audioFrames * samplesPerFrame > encoderDelay + padding)
         return GaplessInfo { encoderDelay + mp3DecoderDelay, *audioFrames * samplesPerFrame - encoderDelay - padding };
     return GaplessInfo { encoderDelay + mp3DecoderDelay, -(encoderDelay + padding) };
 }
@@ -523,7 +524,8 @@ std::optional<juce::int64> findNextMp3Frame (juce::InputStream& stream, juce::in
 }
 
 std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
-                                           const std::atomic_bool* cancelled, Mp3FrameIndex* index)
+                                           const std::atomic_bool* cancelled, Mp3FrameIndex* index,
+                                           std::optional<juce::int64>* truncatedAt = nullptr)
 {
     juce::BufferedInputStream stream (source, 65536);
     const auto end = stream.getTotalLength();
@@ -567,6 +569,12 @@ std::optional<Mp3FrameCount> scanMp3Frames (juce::InputStream& source, juce::int
         if (cancelled != nullptr && cancelled->load())
             return {};
         const auto header = readMp3Header (stream, position);
+        // A decoder can return a full block for a final frame whose payload is missing.
+        // Retain the end of the complete prefix even when the file cannot be indexed.
+        if (truncatedAt != nullptr && header && header->sampleRate == first->sampleRate
+            && header->bytes > end - position)
+            *truncatedAt = samples;
+
         if (! header || header->sampleRate != first->sampleRate || header->bytes > end - position
             || (! first->isLowRate() && ! skipDamage && header->mono != first->mono))
         {
@@ -707,10 +715,13 @@ std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream& source, juce::in
 }
 
 std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream& source, juce::int64 firstFrame,
-                                                    const std::atomic_bool* cancelled)
+                                                    const std::atomic_bool* cancelled,
+                                                    std::optional<juce::int64>* truncatedAt)
 {
+    if (truncatedAt != nullptr)
+        truncatedAt->reset();
     Mp3FrameIndex index {};
-    if (const auto audio = scanMp3Frames (source, firstFrame, cancelled, &index))
+    if (const auto audio = scanMp3Frames (source, firstFrame, cancelled, &index, truncatedAt))
     {
         index.audio = *audio;
         return index;
@@ -734,7 +745,9 @@ std::optional<PrimedMp3Reader> openPrimedMp3Reader (juce::AudioFormat& format, j
         const auto header = readMp3Header (source, index.audio.bytes.getStart());
         if (! header)
             return {};
-        auto input = std::make_unique<juce::SubregionStream> (&source, 0, source.getTotalLength(), false);
+        // Start at the first audio packet so JUCE never reads an absent Xing count.
+        const auto bytes = index.audio.bytes;
+        auto input = std::make_unique<juce::SubregionStream> (&source, bytes.getStart(), bytes.getLength(), false);
         return createMp3WindowReader (format, std::move (input), *header, 0, index.audio.samples);
     };
     if (cutFrame <= warmupFrames)
@@ -815,7 +828,38 @@ public:
         return true;
     }
 
+    using juce::AudioFormatReader::readMaxLevels;
+
+    void readMaxLevels (juce::int64 start, juce::int64 count, juce::Range<float>* levels, int channels) override
+    {
+        if (count != 1 || start < 0 || start >= lengthInSamples || channels < 1 || channels > static_cast<int> (numChannels))
+            return AudioFormatReader::readMaxLevels (start, count, levels, channels);
+
+        // Several pixels can cover the same sample at high zoom. Keep the decoder moving forward.
+        if (start != cachedFrame)
+        {
+            float* outputs[] { &cachedSample[0], &cachedSample[1] };
+            cachedFrame = -1;
+            if (! read (outputs, static_cast<int> (numChannels), start, 1))
+            {
+                for (int i = 0; i < channels; ++i)
+                    levels[i] = {};
+                return;
+            }
+            cachedFrame = start;
+        }
+
+        for (int i = 0; i < channels; ++i)
+        {
+            const auto value = cachedSample[static_cast<size_t> (i)];
+            levels[i] = { value, value };
+        }
+    }
+
 private:
+    juce::int64 cachedFrame = -1;
+    std::array<float, 2> cachedSample {};
+
     bool startAt (juce::int64 start)
     {
         decoder.reset();
