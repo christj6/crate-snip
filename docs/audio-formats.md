@@ -7,7 +7,7 @@
 ## If a file will not open
 
 1. Check the codec **and** the extension. The tested `.m4a` files opened with AAC-LC and failed with Apple Lossless. For Ogg, the tested combinations were Vorbis in `.ogg` and Opus in `.opus`.
-2. Read the error in the waveform area. **No decoder** means CrateSnip found no reader for that extension. **Could not open** means a reader tried the file and could not produce a usable stream. A missing extension also prevents decoder selection.
+2. Read the error in the waveform area. **CrateSnip has no decoder for** the extension means no reader handles that file type. **Could not decode this** file, or **Could not open a usable audio stream**, means a reader handles the extension but could not read this file. A missing extension also prevents decoder selection.
 3. For AAC on Windows N, check the [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n). AAC decoding uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation). Windows Media support also depends on the readers available on the machine.
 4. If the file is intact, use a decoder that can read it to **convert a copy** to PCM WAV or FLAC. Renaming the extension leaves the encoded audio unchanged. Keep the original file.
 
@@ -73,7 +73,7 @@ The [Windows Release sweep](../tests/Test-AudioFormats.ps1) on [`8c84d86`](https
 ### Format-specific limits
 
 - **AIFF.** CrateSnip accepts 8-, 16-, 24- and 32-bit PCM. Convert 20-bit PCM to 24-bit AIFF or WAV. A sound chunk that extends past the file can fail at open. Export also checks that the cut ends within complete audio frames.
-- **FLAC.** All frames through the requested cut must decode. Missing audio causes an export error. Genuine silence is valid. A failed cut leaves no completed WAV for that cut.
+- **FLAC.** Export seeks to the start of the cut, and every frame within the cut must decode. Missing or damaged audio there causes an export error. Genuine silence is valid. A failed cut leaves no completed WAV for that cut.
 - **AAC.** The editor tries the AAC reader for `.aac`, `.adts`, `.m4a` and `.mp4`. The ADTS case above used the `.aac` extension. The MP4 case was audio-only.
 - **Windows Media.** WMA and ASF decode continuously from the start. The regression check compares a cut across a sharp change in level with a second continuous decode.
 
@@ -83,7 +83,7 @@ A WAV speaker mask records which speaker each channel belongs to. Separate [surr
 
 - **Vorbis and Opus.** CrateSnip accounts for the difference between codec order and WAV speaker order. The focused checks cover 3.0, 5.0 and 5.1 Vorbis, plus 6.1 and 7.1 Vorbis and Opus. See [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html), [Opus mappings](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1.2) and [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible).
 - **FLAC.** The editor uses the [standard channel assignment or a valid explicit speaker mask](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6.2). Tests include back and side speakers in 5.0 and 5.1, with `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` values `0x0607` and `0x060F` for the side variants.
-- **Unlabeled surround.** For seven or eight channels without a WAV-compatible layout, CrateSnip preserves channel order and writes a zero speaker mask. The receiving application must decide how to route those channels.
+- **Unlabeled surround.** For seven or eight channels without a WAV-compatible layout, CrateSnip preserves channel order and writes a zero speaker mask. The receiving application must decide how to route those channels. FLAC is an exception. A seven- or eight-channel FLAC whose explicit speaker mask is zero or invalid fails to export with **Could not read a WAV-compatible speaker layout from the FLAC**.
 
 ## Timing alignment
 

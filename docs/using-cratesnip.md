@@ -52,9 +52,10 @@ Check the destination below the buttons before exporting. **Export folder…** c
 | Folder display | What it means |
 | --- | --- |
 | **No export folder selected** | Choose a folder now, or click **Export All** and choose one when prompted. |
-| **Checking the export folder...** | The editor is waiting for the folder to respond. Folder and export actions are temporarily disabled. |
 | **(unavailable)** | The last check failed. Reconnect the drive or choose another folder. If the check fails during export, the editor asks for a destination. |
 | **(this window)** | The folder works for this window, but the editor could not save it as the default. Check the destination next time. |
+
+If the folder is slow to respond, **Checking the export folder...** appears in the status line at the bottom of the window. Folder and export actions are disabled until the check finishes.
 
 **Export All** captures the region boundaries and names at the moment you click. Edits made while the folder is being checked or files are being written apply to a later export. A successful export leaves the regions in place.
 
