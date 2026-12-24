@@ -6,7 +6,7 @@ CrateSnip’s foobar2000 launcher passes the file path, track metadata, and the 
 
 ## Tested inputs
 
-**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks the WAV’s length, sample rate, channel count, and multichannel speaker layout. It compares every exported channel to the source and checks up to two channels in the preview. The 5.1 WAV fixture has a distinct tone on each of its six channels. For WMA and ASF, the probe compares a nonzero cut that straddles an attack with a separate continuous decode from frame zero. The test runs without opening the editor or using an audio device.
+**Pass** means CrateSnip opened the file, rendered a selected region through the preview code, and exported a readable 24-bit WAV. The probe checks the WAV’s length, sample rate, channel count, and multichannel speaker layout. It compares every exported channel to the source. It compares the preview with a stereo mix of the source channels, because preview mixes three or more channels down to stereo. The 5.1 WAV fixture has a distinct tone on each of its six channels. For WMA and ASF, the probe compares a nonzero cut that straddles an attack with a separate continuous decode from frame zero. The test runs without opening the editor or using an audio device.
 
 **No decoder** means CrateSnip has no reader for that extension. **Could not open** means a reader handles the extension but could not return a usable audio stream for the test file. The editor and the sweep use the same explanation and name the readers tried when available.
 
@@ -93,7 +93,7 @@ The sweep fails if any fixture's result differs from the one recorded for it in 
 
 Use the `-WmaCutsOnly` switch on `Test-AudioFormats.ps1` to run only the WMA and ASF cut checks. The command exits with an error if any fixture fails.
 
-Use `-VorbisSurroundOnly` to check 3.0, 5.0, and 5.1 Ogg Vorbis separately. CrateSnip maps these Vorbis layouts to WAV speaker order and uses the front left and right for stereo preview. The regression compares both preview channels, the exported speaker mask, and every exported channel against an independent FFmpeg decode. [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
+Use `-VorbisSurroundOnly` to check 3.0, 5.0, and 5.1 Ogg Vorbis separately. CrateSnip maps these Vorbis layouts to WAV speaker order and mixes every speaker except LFE into the stereo preview. The regression compares both preview channels with the expected stereo mix, and compares the exported speaker mask and every exported channel against an independent FFmpeg decode. [Vorbis channel order](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
 
 Use `-Surround61And71Only` to check WAV export from 6.1 FLAC, 7.1 FLAC, 7.1 Opus, and 6.1 and 7.1 Ogg Vorbis, along with native 6.1 and 7.1 WAV controls. Each speaker has a distinct tone, and the probe compares the exported WAV's speaker mask and samples with an independent decode. For seven- and eight-channel FLAC, CrateSnip uses the standard layout or a complete speaker mask supplied by the file. For seven- and eight-channel sources without a WAV-compatible speaker layout, CrateSnip preserves the channel order and writes an explicit zero speaker mask. [FLAC channel masks](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6.2) · [Opus channel mappings](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1.2) · [WAV speaker order](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible)
 
@@ -103,7 +103,7 @@ Use `-Mp3TimingOnly` to run the MP3 duration and loop regressions. The probe com
 
 ### MP3 preview alignment
 
-For standard-rate MP3s with a complete frame index, preview and export start near the cut with a short preroll that restores the decoder's bit reservoir and synthesis state. They decode forward from that point to keep cuts aligned at encoded frame boundaries. CrateSnip falls back to continuous decoding when the stream cannot be indexed. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
+For standard-rate MP3s with a complete frame index, preview and export start near the cut with a short preroll that restores the decoder's bit reservoir and synthesis state. They decode forward from that point to keep cuts aligned at encoded frame boundaries. The zoomed-in waveform reads the same index through a decoder that reopens near each position, because JUCE’s own MP3 seek can land one frame (1,152 samples) away from a continuous decode. CrateSnip falls back to continuous decoding when the stream cannot be indexed. The editor prepares MP3 previews on a worker. One-shots and longer loops read temporary PCM through the buffered transport, and short loops reuse a nearby window in memory.
 
 Run the boundary regression with the Release test executable built and FFmpeg available.
 

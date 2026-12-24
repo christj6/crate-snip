@@ -2,6 +2,7 @@
 #include "WindowsAudio.h"
 #include "FlacExport.h"
 #include "Gapless.h"
+#include "StereoDownmix.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -444,7 +445,19 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
 std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_ptr<juce::AudioFormatReader> reader,
                                                                   FrameRange region, bool looping)
 {
-    auto section = makeRegionReader (std::move (reader), region);
+    if (reader == nullptr)
+        return {};
+
+    // Preview plays in stereo. Mix every speaker in rather than playing only the first two channels.
+    // FLAC readers report JUCE's canonical layout, so use FLAC's standard channel order instead.
+   #if JUCE_USE_FLAC
+    const auto isFlac = reader->getFormatName() == juce::FlacAudioFormat().getFormatName();
+   #else
+    constexpr auto isFlac = false;
+   #endif
+    const auto layout = isFlac ? juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels))
+                               : reader->getChannelLayout();
+    auto section = downmixToStereo (makeRegionReader (std::move (reader), region), layout);
     if (section == nullptr)
         return {};
 
@@ -696,6 +709,21 @@ std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManag
                         return trimToRealAudio (std::move (reader), gapless);
                     continue; // Leave Windows Media available when the native decoder fails to open.
                 }
+                // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
+                // from what preview and export decode, so read it through the frame index instead.
+                if (mp3Window == nullptr)
+                {
+                    if (auto index = cachedMp3Index (*stream, start->offset, version, cancelled))
+                    {
+                        std::unique_ptr<juce::InputStream> source (std::move (stream));
+                        if (auto reader = openRandomAccessMp3Reader (source, std::move (index)))
+                            return trimToRealAudio (std::move (reader), gapless);
+                        stream.reset (static_cast<SourceFileAccess*> (source.release()));
+                    }
+                    if (cancelled != nullptr && cancelled->load())
+                        break;
+                }
+
                 // Avoid a whole-file header scan when the cuts are all near the beginning.
                 if (mp3Window != nullptr && std::any_of (mp3Window->cuts.begin(), mp3Window->cuts.end(),
                                                          [] (const Region& cut) { return cut.frames.getStart() >= 5 * 48000; }))
