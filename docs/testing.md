@@ -7,7 +7,7 @@ Run commands in PowerShell from the repository root. For a new checkout, [instal
 ## Build and run the tests
 
 ```powershell
-cmake -S . -B build -A x64 -DCRATE_SNIP_BUILD_TESTS=ON
+cmake -S . -B build -DCRATE_SNIP_BUILD_TESTS=ON
 cmake --build build --config Release --target CrateSnipTests --parallel
 .\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe
 ```

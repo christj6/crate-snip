@@ -17,7 +17,7 @@ The editor is a standalone Windows app built with [JUCE](https://juce.com/). The
 
 ## Prepare the checkout
 
-Use PowerShell on Windows with Git, Visual Studio 2022 or later with **Desktop development with C++** and a Windows SDK, and CMake 3.22 or later with support for your Visual Studio version. These commands use the Visual Studio x64 generator. The foobar2000 SDK is only needed to build the launcher.
+Use PowerShell on Windows with Git, Visual Studio 2022 or later with **Desktop development with C++** and a Windows SDK, and CMake 3.22 or later with support for your Visual Studio version. On 64-bit Intel or AMD Windows, these commands build for x64 by default. The foobar2000 SDK is only needed to build the launcher.
 
 For a new checkout, clone the repository with its pinned JUCE submodule.
 
@@ -42,7 +42,7 @@ Build and package from the **same checkout**. Each clone has its own sources, CM
 From the repository root, run each command after the previous one succeeds.
 
 ```powershell
-cmake -S . -B build -A x64
+cmake -S . -B build
 cmake --build build --config Release --target CrateSnip --parallel
 ```
 

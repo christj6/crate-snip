@@ -86,4 +86,4 @@ For 6.1 and 7.1 FLAC, the default probe can compare a correct WAV with the sourc
 | Use foobar2000 decoders for more formats | Open a local WavPack track through the player’s decoder. Verify the captured playhead, preview and exported frames. |
 | Show the files actually saved | Extend the [export result](../src/ExportController.cpp#L264-L300) with final filenames, including collision suffixes, and **Reveal in Explorer**. |
 | Import WAV and AIFF markers | Offer an optional action to turn consecutive embedded cue points into named cuts. Keep embedded labels when available. |
-| Zoom to a selected region | Double-click a region to fit both edges with a small margin. Keep the [current single-click behavior](../src/WaveformView.cpp#L386) for selecting without changing zoom. |
+| Zoom to a selected region | Double-click a region to fit both edges with a small margin. Keep the [current single-click behavior](../src/WaveformView.cpp#L334-L347) for selecting without changing zoom. |
