@@ -43,10 +43,7 @@ public:
     /** Cancels a running export, and calls back once the worker has stopped. */
     void cancelThenClose (std::function<void()> close);
 
-    /** Drops the folder check and any open dialog. */
-    void cancelFolderSelection();
-
-    bool isChoosing() const { return choosing; }
+    bool isBusy() const { return choosing || exporting; }
     bool isExporting() const { return exporting; }
     bool isClosing() const { return closeAfterExport != nullptr; }
 
@@ -63,6 +60,7 @@ private:
     void timerCallback() override;
     void checkFolder (const juce::File& folder, std::function<void (bool)> onFinished);
     void openFolderChooser (const juce::File& initialFolder, std::vector<Region> cuts = {});
+    void folderChosen (const juce::File&, std::vector<Region> cuts);
     void showFolder (bool available);
     void beginExport (ExportBatch);
     void exportFinished (const ExportBatch&, const std::vector<ExportResult>&);

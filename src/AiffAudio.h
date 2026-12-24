@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Region.h"
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
@@ -17,5 +19,8 @@ std::optional<juce::int64> readAiffSoundBytes (juce::InputStream&, const std::at
 
 /** Explains why an AIFF's sample format can't be read. Empty when it can, and for other formats. */
 juce::String aiffDecodingError (const juce::AudioFormatReader&);
+
+/** Checks that an AIFF holds the whole region. Empty for other formats. */
+juce::String checkAiffRegion (const juce::AudioFormatReader&, FrameRange, const std::atomic_bool* cancelled);
 
 } // namespace cratesnip

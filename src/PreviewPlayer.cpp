@@ -12,18 +12,8 @@ PreviewPlayer::PreviewPlayer (juce::AudioFormatManager& formatManager, juce::Fil
 
 PreviewPlayer::~PreviewPlayer()
 {
-    cancelUpdates();
-    closeOutput();
-}
-
-void PreviewPlayer::cancelUpdates()
-{
     stopTimer();
     mp3Preview.cancel();
-}
-
-void PreviewPlayer::closeOutput()
-{
     deviceManager.removeAudioCallback (&player);
     player.setSource (nullptr);
     transport.setSource (nullptr);
@@ -31,55 +21,47 @@ void PreviewPlayer::closeOutput()
     readAhead.stopThread (-1);
 }
 
-void PreviewPlayer::toggle()
+void PreviewPlayer::toggle (std::optional<FrameRange> selection)
 {
     if (isActive())
         stop();
-    else
+    else if (selection)
+    {
+        requestedRange = *selection;
         start();
+    }
 }
 
-void PreviewPlayer::loopingChanged()
+void PreviewPlayer::setLooping (bool shouldLoop)
 {
+    looping = shouldLoop;
     if (transport.isPlaying() || mp3Preview.isPending())
         start();
 }
 
 void PreviewPlayer::regionResized (FrameRange range)
 {
-    if (mp3Preview.isPending() && sourceVersion)
-        mp3Preview.request (source, *sourceVersion, range, isLooping());
+    if (! isActive())
+        return;
+
+    requestedRange = range;
+    if (! looping)
+        stop();
+    else if (mp3Preview.isPending())
+        start();
 }
 
 void PreviewPlayer::start()
 {
-    const auto active = getRegion();
-    if (! active)
-        return;
-
-    const auto bounds = *active;
-    const auto looping = isLooping();
     if (sourceVersion && source.hasFileExtension ("mp3"))
     {
-        mp3Preview.request (source, *sourceVersion, bounds, looping);
+        // The loader delivers only the latest request and drops cancelled results.
+        mp3Preview.request (source, *sourceVersion, requestedRange, looping);
         onStateChanged();
         return;
     }
 
-    mp3Preview.cancel();
-    apply (bounds, openVerifiedPreview (formats, source, sourceVersion, bounds, looping));
-}
-
-void PreviewPlayer::finishMp3Preview (FrameRange bounds, bool looping, VerifiedPreview prepared)
-{
-    const auto active = getRegion();
-    if (! active)
-        return;
-
-    if (*active == bounds && isLooping() == looping)
-        apply (bounds, std::move (prepared));
-    else
-        start();
+    apply (requestedRange, openVerifiedPreview (formats, source, sourceVersion, requestedRange, looping));
 }
 
 void PreviewPlayer::apply (FrameRange bounds, VerifiedPreview prepared)
@@ -171,8 +153,7 @@ void PreviewPlayer::timerCallback()
 
     // Mouse drags can update the region faster than the buffered source can be rebuilt.
     constexpr auto rangeUpdateIntervalMs = 120.0;
-    const auto active = getRegion();
-    if (isLooping() && active && *active != previewRange
+    if (looping && requestedRange != previewRange
         && juce::Time::getMillisecondCounterHiRes() - previewStartedAtMs >= rangeUpdateIntervalMs)
     {
         start();

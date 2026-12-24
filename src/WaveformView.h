@@ -1,15 +1,14 @@
 #pragma once
 
-#include "RegionAudio.h"
+#include "Region.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <optional>
+#include <vector>
 
 namespace cratesnip
 {
-
-juce::String formatTime (double seconds);
 
 class WaveformView final : public juce::Component,
                            private juce::ChangeListener,

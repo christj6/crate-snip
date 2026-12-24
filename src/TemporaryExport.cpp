@@ -1,5 +1,9 @@
 #include "TemporaryExport.h"
-#include "RegionExport.h"
+
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
 
 #include <array>
 #include <cstring>
@@ -10,17 +14,18 @@
 namespace cratesnip
 {
 
+namespace
+{
+
+constexpr auto exportPathTooLong = "The export path is too long. Shorten the filename or choose a folder with a shorter path.";
+constexpr auto temporaryExportPrefix = ".cratesnip-";
+constexpr auto temporaryExportSuffix = ".tmp";
+
 bool exceedsWindowsPathLimit (const juce::String& path)
 {
     // CrateSnip uses ordinary Win32 paths, which count UTF-16 units and the terminating null.
     return std::wcslen (path.toWideCharPointer()) >= MAX_PATH && ! path.startsWith (R"(\\?\)");
 }
-
-namespace
-{
-
-constexpr auto temporaryExportPrefix = ".cratesnip-";
-constexpr auto temporaryExportSuffix = ".tmp";
 
 bool isTemporaryExportName (const juce::String& name)
 {
@@ -48,9 +53,19 @@ juce::String withLongPathPrefix (const juce::String& path)
 
 } // namespace
 
-TemporaryExport::TemporaryExport (const juce::File& folder, bool inspectWavHeader)
+TemporaryExport::TemporaryExport (const juce::File& destination, juce::uint32 temporarySpeakerMask)
+    : requested (destination.withFileExtension (wavExtension)), target (requested.getNonexistentSibling()),
+      temporaryMask (temporarySpeakerMask)
 {
-    const DWORD access = GENERIC_WRITE | DELETE | (inspectWavHeader ? GENERIC_READ : 0);
+    if (exceedsWindowsPathLimit (target.getFullPathName()))
+    {
+        openError = exportPathTooLong;
+        return;
+    }
+
+    const auto folder = target.getParentDirectory();
+    const DWORD access = GENERIC_WRITE | DELETE | (temporaryMask != 0 ? GENERIC_READ : 0);
+    DWORD error = ERROR_SUCCESS;
     for (int attempt = 0; attempt < 16; ++attempt)
     {
         auto path = folder.getChildFile (temporaryExportPrefix + juce::Uuid().toString() + temporaryExportSuffix)
@@ -58,25 +73,27 @@ TemporaryExport::TemporaryExport (const juce::File& folder, bool inspectWavHeade
         if (exceedsWindowsPathLimit (path))
             path = withLongPathPrefix (path);
 
-        handle = CreateFileW (path.toWideCharPointer(), access, 0, nullptr,
-                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (isOpen())
+        const auto opened = CreateFileW (path.toWideCharPointer(), access, 0, nullptr,
+                                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (opened != INVALID_HANDLE_VALUE)
         {
+            handle = opened;
             // Windows deletes the file when its handle closes, including when CrateSnip crashes.
             // publish() cancels the deletion just before the rename.
             setDeletePending (true);
-            break;
+            return;
         }
 
-        openError = GetLastError();
-        if (openError != ERROR_ALREADY_EXISTS && openError != ERROR_FILE_EXISTS)
+        error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
             break;
     }
+    openError = error == ERROR_FILENAME_EXCED_RANGE ? exportPathTooLong : "Could not write to the selected folder.";
 }
 
 TemporaryExport::~TemporaryExport()
 {
-    if (! isOpen())
+    if (handle == nullptr)
         return;
 
     if (! published)
@@ -84,30 +101,48 @@ TemporaryExport::~TemporaryExport()
     CloseHandle (handle);
 }
 
-bool TemporaryExport::Stream::write (const void* data, size_t bytes)
+class TemporaryExport::Stream final : public juce::OutputStream
 {
-    DWORD written = 0;
-    if (bytes > MAXDWORD || ! WriteFile (destination.handle, data, static_cast<DWORD> (bytes), &written, nullptr)
-        || written != bytes)
-        destination.failed = true;
-    position += written;
-    return ! destination.failed;
-}
+public:
+    explicit Stream (TemporaryExport& file) : destination (file) {}
 
-bool TemporaryExport::Stream::setPosition (juce::int64 newPosition)
-{
-    LARGE_INTEGER offset {};
-    offset.QuadPart = newPosition;
-    if (! SetFilePointerEx (destination.handle, offset, nullptr, FILE_BEGIN))
+    bool write (const void* data, size_t bytes) override
     {
-        destination.failed = true;
-        return false;
+        DWORD written = 0;
+        if (bytes > MAXDWORD || ! WriteFile (destination.handle, data, static_cast<DWORD> (bytes), &written, nullptr)
+            || written != bytes)
+            destination.failed = true;
+        position += written;
+        return ! destination.failed;
     }
-    position = newPosition;
-    return true;
+
+    void flush() override { destination.flush(); }
+    juce::int64 getPosition() override { return position; }
+
+    bool setPosition (juce::int64 newPosition) override
+    {
+        LARGE_INTEGER offset {};
+        offset.QuadPart = newPosition;
+        if (! SetFilePointerEx (destination.handle, offset, nullptr, FILE_BEGIN))
+        {
+            destination.failed = true;
+            return false;
+        }
+        position = newPosition;
+        return true;
+    }
+
+private:
+    TemporaryExport& destination;
+    juce::int64 position = 0;
+};
+
+std::unique_ptr<juce::OutputStream> TemporaryExport::createStream()
+{
+    return handle != nullptr ? std::make_unique<Stream> (*this) : nullptr;
 }
 
-bool TemporaryExport::clearWavSpeakerMask (juce::uint32 expectedMask)
+bool TemporaryExport::clearWavSpeakerMask()
 {
     const auto readAt = [this] (juce::int64 position, std::span<juce::uint8> bytes)
     {
@@ -145,7 +180,7 @@ bool TemporaryExport::clearWavSpeakerMask (juce::uint32 expectedMask)
             std::array<juce::uint8, maskOffset + 4> format {};
             if (length < 40 || ! readAt (payload, format)
                 || juce::ByteOrder::littleEndianShort (format.data()) != extensibleFormatTag
-                || juce::ByteOrder::littleEndianInt (format.data() + maskOffset) != expectedMask)
+                || juce::ByteOrder::littleEndianInt (format.data() + maskOffset) != temporaryMask)
                 return false;
 
             Stream stream (*this);
@@ -165,7 +200,35 @@ bool TemporaryExport::flush()
     return ! failed;
 }
 
-DWORD TemporaryExport::publish (const juce::File& target)
+ExportResult TemporaryExport::publish (const std::atomic_bool* cancelled)
+{
+    if (temporaryMask != 0 && ! clearWavSpeakerMask())
+        return { {}, "Could not write a WAV without speaker labels." };
+    if (! flush())
+        return { {}, "Could not finish writing the WAV." };
+    if (cancelled != nullptr && cancelled->load())
+        return { {}, "Export cancelled." };
+
+    // Move within the destination folder without replacing an existing file.
+    for (int attempt = 0; attempt < 16; ++attempt)
+    {
+        const auto error = renameToTarget();
+        if (error == ERROR_SUCCESS)
+            return { target, {} };
+        if (error == ERROR_FILENAME_EXCED_RANGE)
+            return { {}, exportPathTooLong };
+
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+            break;
+
+        target = requested.getNonexistentSibling();
+        if (exceedsWindowsPathLimit (target.getFullPathName()))
+            return { {}, exportPathTooLong };
+    }
+    return { {}, "Could not save the finished WAV." };
+}
+
+juce::uint32 TemporaryExport::renameToTarget()
 {
     const std::wstring path (target.getFullPathName().toWideCharPointer());
     const auto nameBytes = path.size() * sizeof (wchar_t);

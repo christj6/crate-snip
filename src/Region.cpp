@@ -1,7 +1,23 @@
 #include "Region.h"
 
+#include <cmath>
+
 namespace cratesnip
 {
+
+juce::String formatTime (double seconds)
+{
+    const auto milliseconds = static_cast<juce::int64> (std::llround (seconds * 1000.0));
+    return juce::String (milliseconds / 60000) + ":"
+           + juce::String (milliseconds / 1000 % 60).paddedLeft ('0', 2) + "."
+           + juce::String (milliseconds % 1000).paddedLeft ('0', 3);
+}
+
+juce::String rangeText (FrameRange range, double sampleRate)
+{
+    return formatTime (static_cast<double> (range.getStart()) / sampleRate)
+           + " to " + formatTime (static_cast<double> (range.getEnd()) / sampleRate);
+}
 
 juce::String stripFilenameControls (const juce::String& name)
 {

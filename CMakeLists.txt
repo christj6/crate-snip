@@ -18,52 +18,56 @@ juce_add_gui_app(CrateSnip
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE)
 
-target_sources(CrateSnip
-    PRIVATE
-        src/WindowsAudio.cpp
-        src/WindowsAudio.h
-        src/FlacExport.cpp
-        src/FlacExport.h
-        src/FoobarControl.h
-        src/FoobarRemote.cpp
-        src/FoobarRemote.h
-        src/EditorComponent.cpp
-        src/EditorComponent.h
-        src/AiffAudio.cpp
-        src/AiffAudio.h
-        src/ExportController.cpp
-        src/ExportController.h
-        src/Gapless.cpp
-        src/Gapless.h
-        src/Mp3Frames.cpp
-        src/Mp3Frames.h
-        src/Mp3Reader.cpp
-        src/Mp3Reader.h
-        src/PreviewPlayer.cpp
-        src/PreviewPlayer.h
-        src/LaunchRequest.cpp
-        src/LaunchRequest.h
-        src/Main.cpp
-        src/Region.cpp
-        src/Region.h
-        src/RegionAudio.cpp
-        src/RegionAudio.h
-        src/RegionExport.cpp
-        src/RegionExport.h
-        src/RegionPreview.cpp
-        src/RegionPreview.h
-        src/SourceFile.cpp
-        src/SourceFile.h
-        src/StereoDownmix.cpp
-        src/StereoDownmix.h
-        src/SurroundChannels.cpp
-        src/SurroundChannels.h
-        src/TemporaryExport.cpp
-        src/TemporaryExport.h
-        src/Mp3PreviewLoader.cpp
-        src/Mp3PreviewLoader.h
-        src/WaveformView.cpp
-        src/WaveformView.h)
+set(CRATE_SNIP_SOURCES
+    src/AiffAudio.cpp
+    src/AiffAudio.h
+    src/EditorComponent.cpp
+    src/EditorComponent.h
+    src/ExportController.cpp
+    src/ExportController.h
+    src/FlacExport.cpp
+    src/FlacExport.h
+    src/FoobarControl.h
+    src/FoobarRemote.cpp
+    src/FoobarRemote.h
+    src/Gapless.cpp
+    src/Gapless.h
+    src/LaunchRequest.cpp
+    src/LaunchRequest.h
+    src/Mp3Frames.cpp
+    src/Mp3Frames.h
+    src/Mp3PreviewLoader.cpp
+    src/Mp3PreviewLoader.h
+    src/Mp3Reader.cpp
+    src/Mp3Reader.h
+    src/PcmCache.cpp
+    src/PcmCache.h
+    src/PreviewPlayer.cpp
+    src/PreviewPlayer.h
+    src/Region.cpp
+    src/Region.h
+    src/RegionAudio.cpp
+    src/RegionAudio.h
+    src/RegionExport.cpp
+    src/RegionExport.h
+    src/RegionPanel.cpp
+    src/RegionPanel.h
+    src/RegionPreview.cpp
+    src/RegionPreview.h
+    src/SourceFile.cpp
+    src/SourceFile.h
+    src/StereoDownmix.cpp
+    src/StereoDownmix.h
+    src/SurroundChannels.cpp
+    src/SurroundChannels.h
+    src/TemporaryExport.cpp
+    src/TemporaryExport.h
+    src/WaveformView.cpp
+    src/WaveformView.h
+    src/WindowsAudio.cpp
+    src/WindowsAudio.h)
+
+target_sources(CrateSnip PRIVATE src/Main.cpp ${CRATE_SNIP_SOURCES})
 
 target_compile_definitions(CrateSnip
     PRIVATE
@@ -86,27 +90,7 @@ if(CRATE_SNIP_BUILD_TESTS)
 
     target_sources(CrateSnipTests
         PRIVATE
-            src/WindowsAudio.cpp
-            src/FlacExport.cpp
-            src/FoobarRemote.cpp
-            src/EditorComponent.cpp
-            src/AiffAudio.cpp
-            src/ExportController.cpp
-            src/Gapless.cpp
-            src/Mp3Frames.cpp
-            src/Mp3Reader.cpp
-            src/PreviewPlayer.cpp
-            src/LaunchRequest.cpp
-            src/Region.cpp
-            src/RegionAudio.cpp
-            src/RegionExport.cpp
-            src/RegionPreview.cpp
-            src/SourceFile.cpp
-            src/StereoDownmix.cpp
-            src/SurroundChannels.cpp
-            src/TemporaryExport.cpp
-            src/Mp3PreviewLoader.cpp
-            src/WaveformView.cpp
+            ${CRATE_SNIP_SOURCES}
             tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
             tests/EditorComponentTests.cpp

@@ -1,6 +1,12 @@
 #pragma once
 
-#include "RegionAudio.h"
+#include "Region.h"
+#include "SourceFile.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <atomic>
+#include <optional>
 
 namespace juce { class AudioTransportSource; }
 

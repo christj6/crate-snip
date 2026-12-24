@@ -17,6 +17,8 @@ struct Region
 
 inline constexpr auto wavExtension = ".wav";
 
+juce::String formatTime (double seconds);
+juce::String rangeText (FrameRange, double sampleRate);
 juce::String stripFilenameControls (const juce::String&);
 juce::String withoutWavExtension (const juce::String&);
 juce::String regionFilename (const Region&);

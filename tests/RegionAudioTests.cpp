@@ -1,3 +1,4 @@
+#include "RegionAudio.h"
 #include "RegionExport.h"
 #include "RegionPreview.h"
 #include "StereoDownmix.h"

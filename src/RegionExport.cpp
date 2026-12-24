@@ -20,24 +20,7 @@ std::vector<Region> failedExportCuts (const std::vector<Region>& cuts, const std
 namespace
 {
 
-constexpr auto exportPathTooLong = "The export path is too long. Shorten the filename or choose a folder with a shorter path.";
-
 constexpr auto unreadableRegion = "Could not read the selected region.";
-
-// Checks that an AIFF holds the whole region. Returns an error if it doesn't, and nothing for other formats.
-juce::String checkAiffAudio (juce::AudioFormatReader& reader, FrameRange region, const std::atomic_bool* cancelled)
-{
-    if (reader.input != nullptr && reader.getFormatName() == juce::AiffAudioFormat().getFormatName())
-    {
-        const auto soundBytes = readAiffSoundBytes (*reader.input, cancelled);
-        const auto bytesPerFrame = static_cast<juce::int64> (reader.numChannels) * (reader.bitsPerSample / 8);
-        // Check whole frames within SSND, excluding its offset bytes and any following chunks.
-        if (! soundBytes || bytesPerFrame <= 0 || region.getEnd() > *soundBytes / bytesPerFrame)
-            return cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff;
-    }
-
-    return {};
-}
 
 // Copies the region to the WAV. Returns an error if any of it can't be read or written.
 juce::String writeRegion (juce::AudioSubsectionReader& section, [[maybe_unused]] juce::InputStream* flacInput,
@@ -45,51 +28,25 @@ juce::String writeRegion (juce::AudioSubsectionReader& section, [[maybe_unused]]
                           const std::atomic_bool* cancelled)
 {
    #if JUCE_USE_FLAC
+    // JUCE's FLAC reader can silently zero-fill a failed seek or short decode.
     if (flacInput != nullptr)
-    {
-        // JUCE's FLAC reader can silently zero-fill a failed seek or short decode.
-        if (const auto error = writeFlacRegion (*flacInput, region, writer, cancelled); error.isNotEmpty())
-            return error;
-    }
-    else
+        return writeFlacRegion (*flacInput, region, writer, cancelled);
    #endif
+
+    constexpr juce::int64 blockSize = 65536;
+    for (juce::int64 offset = 0; offset < section.lengthInSamples;)
     {
-        constexpr juce::int64 blockSize = 65536;
-        for (juce::int64 offset = 0; offset < section.lengthInSamples;)
-        {
-            if (cancelled != nullptr && cancelled->load())
-                return "Export cancelled.";
+        if (cancelled != nullptr && cancelled->load())
+            return "Export cancelled.";
 
-            const auto frames = juce::jmin (blockSize, section.lengthInSamples - offset);
-            if (! writer.writeFromAudioReader (section, offset, frames))
-                return "Could not finish writing the WAV.";
+        const auto frames = juce::jmin (blockSize, section.lengthInSamples - offset);
+        if (! writer.writeFromAudioReader (section, offset, frames))
+            return "Could not finish writing the WAV.";
 
-            offset += frames;
-        }
+        offset += frames;
     }
 
     return {};
-}
-
-ExportResult publishExport (TemporaryExport& temporary, const juce::File& requested, juce::File target)
-{
-    // Move within the destination folder without replacing an existing file.
-    for (int attempt = 0; attempt < 16; ++attempt)
-    {
-        const auto error = temporary.publish (target);
-        if (error == ERROR_SUCCESS)
-            return { target, {} };
-        if (error == ERROR_FILENAME_EXCED_RANGE)
-            return { {}, exportPathTooLong };
-
-        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
-            break;
-
-        target = requested.getNonexistentSibling();
-        if (exceedsWindowsPathLimit (target.getFullPathName()))
-            return { {}, exportPathTooLong };
-    }
-    return { {}, "Could not save the finished WAV." };
 }
 
 ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange region,
@@ -98,21 +55,18 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     if (reader != nullptr && ! isSupportedChannelCount (reader->numChannels))
         return { {}, unsupportedChannelCount };
 
-    auto layout = reader != nullptr ? reader->getChannelLayout() : juce::AudioChannelSet();
-    juce::InputStream* flacInput = nullptr;
-   #if JUCE_USE_FLAC
-    if (reader != nullptr && reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
-        flacInput = reader->input;
-   #endif
     if (! canReadRegion (reader, region))
         return { {}, unreadableRegion };
 
-    if (const auto error = checkAiffAudio (*reader, region, cancelled); error.isNotEmpty())
+    if (const auto error = checkAiffRegion (*reader, region, cancelled); error.isNotEmpty())
         return { {}, error };
 
+    auto layout = reader->getChannelLayout();
     juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
-
+    juce::InputStream* flacInput = nullptr;
    #if JUCE_USE_FLAC
+    if (reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
+        flacInput = reader->input;
     if (flacInput != nullptr && section.numChannels >= 3 && section.numChannels <= 8)
     {
         const auto flacLayout = readFlacSurroundLayout (*flacInput, section.numChannels, cancelled);
@@ -140,17 +94,11 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     if (writeZeroMask)
         layout = juce::AudioChannelSet::fromWaveChannelMask (static_cast<int> (temporaryMask));
 
-    const auto requested = destination.withFileExtension (wavExtension);
-    const auto target = requested.getNonexistentSibling();
-    if (exceedsWindowsPathLimit (target.getFullPathName()))
-        return { {}, exportPathTooLong };
+    TemporaryExport temporary (destination, temporaryMask);
+    auto output = temporary.createStream();
+    if (output == nullptr)
+        return { {}, temporary.getOpenError() };
 
-    TemporaryExport temporary (target.getParentDirectory(), writeZeroMask);
-    if (! temporary.isOpen())
-        return { {}, temporary.getOpenError() == ERROR_FILENAME_EXCED_RANGE
-                        ? exportPathTooLong : "Could not write to the selected folder." };
-
-    std::unique_ptr<juce::OutputStream> output = std::make_unique<TemporaryExport::Stream> (temporary);
     const auto options = juce::AudioFormatWriterOptions()
                              .withSampleRate (section.sampleRate)
                              .withNumChannels (channels)
@@ -168,14 +116,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
         return { {}, "Could not finish writing the WAV." };
 
     writer.reset();
-    if (writeZeroMask && ! temporary.clearWavSpeakerMask (temporaryMask))
-        return { {}, "Could not write a WAV without speaker labels." };
-    if (! temporary.flush())
-        return { {}, "Could not finish writing the WAV." };
-    if (cancelled != nullptr && cancelled->load())
-        return { {}, "Export cancelled." };
-
-    return publishExport (temporary, requested, target);
+    return temporary.publish (cancelled);
 }
 
 std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, const juce::File& source,

@@ -1,5 +1,6 @@
 #include "Gapless.h"
 #include "Mp3Reader.h"
+#include "RegionAudio.h"
 #include "RegionExport.h"
 #include "RegionPreview.h"
 #include "Mp3PreviewLoader.h"

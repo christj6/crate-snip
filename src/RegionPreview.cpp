@@ -1,5 +1,6 @@
 #include "RegionPreview.h"
 #include "FlacExport.h"
+#include "RegionAudio.h"
 #include "StereoDownmix.h"
 #include "WindowsAudio.h"
 

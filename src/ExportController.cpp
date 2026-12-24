@@ -63,11 +63,6 @@ ExportController::ExportController (juce::Component& dialogOwner, juce::File sou
 
 ExportController::~ExportController()
 {
-    cancelFolderSelection();
-}
-
-void ExportController::cancelFolderSelection()
-{
     stopTimer();
     folderCheck.reset();
     chooser.reset();
@@ -109,7 +104,7 @@ void ExportController::showFolder (bool available)
 
 void ExportController::exportAll (const std::vector<Region>& regions)
 {
-    if (regions.empty() || choosing || exporting)
+    if (regions.empty() || isBusy())
         return;
 
     const auto folder = exportFolder;
@@ -131,7 +126,7 @@ void ExportController::retryFailed()
 
 void ExportController::chooseFolder()
 {
-    if (choosing || exporting)
+    if (isBusy())
         return;
 
     const auto folder = exportFolder;
@@ -202,7 +197,7 @@ void ExportController::timerCallback()
 
 void ExportController::openFolderChooser (const juce::File& initialFolder, std::vector<Region> cuts)
 {
-    if (choosing || exporting)
+    if (isBusy())
         return;
 
     chooser = std::make_unique<juce::FileChooser> ("Choose export folder", initialFolder, "*", false, false, &owner);
@@ -213,38 +208,40 @@ void ExportController::openFolderChooser (const juce::File& initialFolder, std::
                           [safe = juce::WeakReference<ExportController> (this), cuts = std::move (cuts)]
                           (const auto& dialog) mutable
                           {
-                              if (safe == nullptr)
-                                  return;
-
-                              safe->choosing = false;
-                              const auto folder = dialog.getResult();
-                              if (folder == juce::File())
-                              {
-                                  safe->onStateChanged();
-                                  return;
-                              }
-
-                              safe->checkFolder (folder, [safe, folder, cuts = std::move (cuts)] (bool available) mutable
-                              {
-                                  if (! available)
-                                  {
-                                      safe->onStatus ("The selected export folder is unavailable.");
-                                      return;
-                                  }
-
-                                  safe->exportFolder = folder;
-                                  safe->useSessionFolder = ! saveExportFolder (safe->exportSettingsFile, folder);
-                                  safe->showFolder (true);
-                                  safe->onStatus ({});
-                                  if (! cuts.empty())
-                                      safe->beginExport ({ std::move (cuts), folder });
-                              });
+                              if (safe != nullptr)
+                                  safe->folderChosen (dialog.getResult(), std::move (cuts));
                           });
+}
+
+void ExportController::folderChosen (const juce::File& folder, std::vector<Region> cuts)
+{
+    choosing = false;
+    if (folder == juce::File())
+    {
+        onStateChanged();
+        return;
+    }
+
+    checkFolder (folder, [this, folder, cuts = std::move (cuts)] (bool available) mutable
+    {
+        if (! available)
+        {
+            onStatus ("The selected export folder is unavailable.");
+            return;
+        }
+
+        exportFolder = folder;
+        useSessionFolder = ! saveExportFolder (exportSettingsFile, folder);
+        showFolder (true);
+        onStatus ({});
+        if (! cuts.empty())
+            beginExport ({ std::move (cuts), folder });
+    });
 }
 
 void ExportController::beginExport (ExportBatch batch)
 {
-    if (batch.cuts.empty() || ! sourceVersion || choosing || exporting)
+    if (batch.cuts.empty() || ! sourceVersion || isBusy())
         return;
 
     retryBatch.reset();

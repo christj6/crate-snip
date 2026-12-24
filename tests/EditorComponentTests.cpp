@@ -28,28 +28,32 @@ bool saveDefaultFolder (const juce::File& file, const juce::File& folder)
     return settings.saveIfNeeded();
 }
 
+template <typename Control, typename Matches>
+Control* findControl (juce::Component& parent, const Matches& matches)
+{
+    for (auto* child : parent.getChildren())
+    {
+        if (auto* control = dynamic_cast<Control*> (child); control != nullptr && matches (*control))
+            return control;
+        if (auto* found = findControl<Control> (*child, matches))
+            return found;
+    }
+    return nullptr;
+}
+
 cratesnip::WaveformView* findWaveform (juce::Component& editor)
 {
-    for (auto* child : editor.getChildren())
-        if (auto* waveform = dynamic_cast<cratesnip::WaveformView*> (child))
-            return waveform;
-    return nullptr;
+    return findControl<cratesnip::WaveformView> (editor, [] (const auto&) { return true; });
 }
 
 juce::TextButton* findButton (juce::Component& editor, const juce::String& text)
 {
-    for (auto* child : editor.getChildren())
-        if (auto* button = dynamic_cast<juce::TextButton*> (child); button != nullptr && button->getButtonText() == text)
-            return button;
-    return nullptr;
+    return findControl<juce::TextButton> (editor, [&] (const auto& button) { return button.getButtonText() == text; });
 }
 
 juce::TextEditor* findFilename (juce::Component& editor)
 {
-    for (auto* child : editor.getChildren())
-        if (auto* field = dynamic_cast<juce::TextEditor*> (child); field != nullptr && field->getTitle() == "WAV filename")
-            return field;
-    return nullptr;
+    return findControl<juce::TextEditor> (editor, [] (const auto& field) { return field.getTitle() == "WAV filename"; });
 }
 
 void testFilenameUndo (juce::Component& editor, const std::function<bool (bool, const char*)>& check)
@@ -57,10 +61,7 @@ void testFilenameUndo (juce::Component& editor, const std::function<bool (bool, 
     auto* waveform = findWaveform (editor);
     auto* remove = findButton (editor, "Remove region");
     auto* filename = findFilename (editor);
-    juce::ListBox* list = nullptr;
-    for (auto* child : editor.getChildren())
-        if (auto* rows = dynamic_cast<juce::ListBox*> (child); rows != nullptr && rows->getTitle() == "Regions")
-            list = rows;
+    auto* list = findControl<juce::ListBox> (editor, [] (const auto& rows) { return rows.getTitle() == "Regions"; });
 
     if (! check (waveform != nullptr && waveform->onRegionCreated && waveform->onRegionSelected
                  && filename != nullptr && filename->onTextChange && list != nullptr && list->getListBoxModel() != nullptr
@@ -108,6 +109,16 @@ void testFilenameUndo (juce::Component& editor, const std::function<bool (bool, 
            "deleting the selected cut selects the equally named cut that moved into its row");
     check (! undo(), "deleting a cut clears its filename undo history even if the selected row stays the same");
     check (model->getNameForRow (0) == "kick.wav", "undo leaves the surviving cut's name intact");
+
+    auto* preview = findButton (editor, "Preview");
+    model->deleteKeyPressed (0);
+    check (model->getNumRows() == 0 && list->getSelectedRow() == -1 && filename->getText().isEmpty()
+           && ! filename->isEnabled() && ! remove->isEnabled() && preview != nullptr && ! preview->isEnabled(),
+           "deleting the last row clears the selection and disables editing and preview");
+    waveform->onRegionCreated ({ 8, 12 });
+    check (list->getSelectedRow() == 0 && filename->isEnabled() && remove->isEnabled()
+           && preview != nullptr && preview->isEnabled() && ! undo(),
+           "a new cut after clearing the list has its own undo history and enables preview");
 }
 
 bool showsFolder (const juce::Component& editor, const juce::File& folder)

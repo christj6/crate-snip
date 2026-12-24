@@ -1,31 +1,10 @@
 #include "EditorComponent.h"
+#include "RegionAudio.h"
 
 #include <cmath>
 
 namespace cratesnip
 {
-namespace
-{
-
-class WavFilenameFilter final : public juce::TextEditor::InputFilter
-{
-public:
-    juce::String filterNewText (juce::TextEditor& editor, const juce::String& text) override
-    {
-        const auto cleaned = stripFilenameControls (text);
-        // Only remove a pasted extension at the end of the name.
-        return editor.getHighlightedRegion().getEnd() == editor.getTotalNumChars()
-                 ? withoutWavExtension (cleaned) : cleaned;
-    }
-};
-
-juce::String rangeText (FrameRange range, double sampleRate)
-{
-    return formatTime (static_cast<double> (range.getStart()) / sampleRate)
-           + " to " + formatTime (static_cast<double> (range.getEnd()) / sampleRate);
-}
-
-} // namespace
 
 struct EditorComponent::StartupData
 {
@@ -44,8 +23,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     juce::Component* const components[] { &waveform, &trackTitle, &trackInfo, &selectionInfo, &folderInfo,
                                           &status, &zoomIn, &zoomOut, &fit, &playhead, &preview,
                                           &loopPreview, &exportWav, &folderButton, &retryFailed, &pauseFoobar, &resumeFoobar,
-                                          &regionsTitle, &regionList, &filenameLabel, &filename, &filenameSuffix,
-                                          &remove };
+                                          &regionPanel };
     for (auto* component : components)
         addAndMakeVisible (component);
 
@@ -53,53 +31,16 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
     trackInfo.setColour (juce::Label::textColourId, juce::Colour (0xffa6b2c1));
     status.setColour (juce::Label::textColourId, juce::Colour (0xffbac4cf));
     folderInfo.setColour (juce::Label::textColourId, juce::Colour (0xffa6b2c1));
-    regionsTitle.setText ("Regions", juce::dontSendNotification);
-    regionsTitle.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    filenameLabel.setText ("WAV filename", juce::dontSendNotification);
-    filename.setTitle ("WAV filename");
-    filename.setSelectAllWhenFocused (true);
-    filename.setInputFilter (new WavFilenameFilter(), true);
-    filenameSuffix.setText (wavExtension, juce::dontSendNotification);
-    filenameSuffix.setJustificationType (juce::Justification::centred);
-    filenameSuffix.setColour (juce::Label::backgroundColourId, juce::Colour (0xff2c3744));
-    filenameSuffix.setColour (juce::Label::textColourId, juce::Colour (0xffafbfce));
-    filenameSuffix.setInterceptsMouseClicks (false, false);
-    filenameSuffix.setAccessible (false);
-    regionList.setTitle ("Regions");
-    regionList.setModel (this);
-    regionList.setRowHeight (49);
-    regionList.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff161c24));
-    filename.onTextChange = [this]
-    {
-        if (auto* active = getRegion (activeRegion))
-        {
-            active->name = filename.getText();
-            regionList.repaintRow (activeRegion);
-        }
-    };
-    filename.onFocusLost = [this]
-    {
-        const auto* active = getRegion (activeRegion);
-        const auto text = filename.getText();
-        const auto stem = withoutWavExtension (text);
-        if (active != nullptr && active->name == text && stem != text)
-            filename.setText (stem, false);
-    };
-    filename.onReturnKey = filename.onFocusLost;
-    remove.onClick = [this] { removeRegion(); };
 
     zoomIn.onClick = [this] { waveform.zoom (0.5); };
     zoomOut.onClick = [this] { waveform.zoom (2.0); };
     fit.onClick = [this] { waveform.fitTrack(); };
     playhead.onClick = [this] { waveform.showPlayhead(); };
-    preview.onClick = [this] { player.toggle(); };
-    loopPreview.onClick = [this] { player.loopingChanged(); };
-    exportWav.onClick = [this] { exports.exportAll (regions); };
+    preview.onClick = [this] { player.toggle (regionPanel.selectedFrames()); };
+    loopPreview.onClick = [this] { player.setLooping (loopPreview.getToggleState()); };
+    exportWav.onClick = [this] { exports.exportAll (regionPanel.getRegions()); };
     retryFailed.onClick = [this] { exports.retryFailed(); };
     folderButton.onClick = [this] { exports.chooseFolder(); };
-    waveform.onRegionCreated = [this] (FrameRange range) { addRegion (range); };
-    waveform.onRegionSelected = [this] (int index) { selectRegion (index); };
-    waveform.onRegionResized = [this] (int index, FrameRange range) { resizeRegion (index, range); };
     pauseFoobar.onClick = [this]
     {
         const auto error = foobar->pause();
@@ -114,6 +55,7 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
         updateControls();
     };
 
+    connectRegions();
     connectPlayer();
     connectExports();
 
@@ -121,29 +63,46 @@ EditorComponent::EditorComponent (LaunchRequest launchRequest, juce::File settin
                         juce::dontSendNotification);
     formats.registerBasicFormats();
     waveform.setLoading (true);
-    selectRegion (-1);
+    updateControls();
     setSize (1040, 620);
 }
 
 EditorComponent::~EditorComponent()
 {
-    exports.cancelFolderSelection();
-    player.cancelUpdates();
-    regionList.setModel (nullptr);
     cancelFileJobs.store (true);
     fileJobs.removeAllJobs (true, -1);
-    player.closeOutput();
+}
+
+void EditorComponent::connectRegions()
+{
+    waveform.onRegionCreated = [this] (FrameRange range)
+    {
+        regionPanel.addRegion (range, request.suggestedFilename (nextRegionNumber++));
+    };
+    waveform.onRegionSelected = [this] (int index) { regionPanel.selectRegion (index); };
+    waveform.onRegionResized = [this] (int index, FrameRange range)
+    {
+        regionPanel.resizeRegion (index, range);
+        waveform.repaint();
+    };
+    regionPanel.onSelectionChanged = [this] (int index)
+    {
+        if (player.isActive())
+            player.stop();
+        waveform.setActiveRegion (index);
+        updateSelectionInfo();
+        updateControls();
+    };
+    regionPanel.onSelectionResized = [this] (FrameRange range)
+    {
+        player.regionResized (range);
+        updateSelectionInfo();
+    };
+    regionPanel.onRevealRegion = [this] (int index) { waveform.revealRegion (index); };
 }
 
 void EditorComponent::connectPlayer()
 {
-    player.getRegion = [this]() -> std::optional<FrameRange>
-    {
-        if (const auto* active = getRegion (activeRegion))
-            return active->frames;
-        return {};
-    };
-    player.isLooping = [this] { return loopPreview.getToggleState(); };
     player.onFrameChanged = [this] (std::optional<juce::int64> frame) { waveform.setPreviewFrame (frame); };
     player.onStateChanged = [this] { updateControls(); };
     player.onError = [this] (const juce::String& message) { setStatus (message); };
@@ -167,7 +126,7 @@ void EditorComponent::requestClose (std::function<void()> close)
     if (closePrompt != nullptr || exports.isClosing())
         return;
 
-    if (! exports.isExporting() && regions.empty())
+    if (! exports.isExporting() && regionPanel.getRegions().empty())
     {
         close();
         return;
@@ -283,6 +242,7 @@ void EditorComponent::finishLoading (StartupData data)
     exports.setSourceVersion (data.version);
     const auto& reader = data.reader;
     sourceRate = reader->sampleRate;
+    regionPanel.setSampleRate (sourceRate);
     juce::String info;
     if (request.artist.isNotEmpty())
         info << request.artist << "  |  ";
@@ -297,120 +257,12 @@ void EditorComponent::finishLoading (StartupData data)
         setStatus (request.problems[0]);
 }
 
-int EditorComponent::getNumRows()
-{
-    return static_cast<int> (regions.size());
-}
-
-Region* EditorComponent::getRegion (int index)
-{
-    return index >= 0 && index < getNumRows() ? &regions[static_cast<size_t> (index)] : nullptr;
-}
-
-juce::String EditorComponent::getNameForRow (int row)
-{
-    if (const auto* region = getRegion (row))
-        return regionFilename (*region);
-    return {};
-}
-
-void EditorComponent::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
-{
-    const auto* region = getRegion (row);
-    if (region == nullptr)
-        return;
-
-    g.fillAll (juce::Colour (selected ? 0xff274867 : 0xff161c24));
-    g.setColour (juce::Colour (0xfff0f4f7));
-    g.setFont (14.0f);
-    g.drawText (regionFilename (*region), 10, 5, width - 20, 20, juce::Justification::centredLeft);
-    g.setColour (juce::Colour (0xffafbfce));
-    g.setFont (12.0f);
-    g.drawText (rangeText (region->frames, sourceRate), 10, 25, width - 20, 18, juce::Justification::centredLeft);
-    g.setColour (juce::Colour (0xff2c3744));
-    g.fillRect (0, height - 1, width, 1);
-}
-
-void EditorComponent::selectedRowsChanged (int row)
-{
-    selectRegion (row);
-    waveform.revealRegion (row);
-}
-
-void EditorComponent::deleteKeyPressed (int row)
-{
-    if (row == activeRegion)
-        removeRegion();
-}
-
-void EditorComponent::addRegion (FrameRange range)
-{
-    const auto name = request.suggestedFilename (nextRegionNumber++);
-    regions.push_back ({ range, name, name });
-    regionList.updateContent();
-    selectRegion (getNumRows() - 1);
-}
-
-void EditorComponent::selectRegion (int index)
-{
-    const auto* region = getRegion (index);
-    const auto selected = region != nullptr ? index : -1;
-    if (activeRegion != selected)
-    {
-        player.stop();
-        // setText keeps the previous undo history when two cuts have the same name.
-        filename.clear();
-    }
-    activeRegion = selected;
-
-    juce::SparseSet<int> rows;
-    if (region != nullptr)
-        rows.addRange ({ selected, selected + 1 });
-    regionList.setSelectedRows (rows, juce::dontSendNotification);
-    if (region != nullptr)
-        regionList.scrollToEnsureRowIsOnscreen (selected);
-
-    waveform.setActiveRegion (selected);
-    filename.setText (region != nullptr ? withoutWavExtension (region->name) : juce::String(), false);
-    updateSelectionInfo();
-    updateControls();
-}
-
-void EditorComponent::resizeRegion (int index, FrameRange range)
-{
-    if (auto* region = getRegion (index); region != nullptr && region->frames != range)
-    {
-        if (index == activeRegion && ! loopPreview.getToggleState())
-            player.stop();
-        region->frames = range;
-        if (index == activeRegion)
-            player.regionResized (range);
-        waveform.repaint();
-        regionList.repaintRow (index);
-        updateSelectionInfo();
-    }
-}
-
-void EditorComponent::removeRegion()
-{
-    if (getRegion (activeRegion) == nullptr)
-        return;
-
-    player.stop();
-    // Deleting this cut can put the next cut at the same selected row.
-    filename.clear();
-    const auto removedIndex = activeRegion;
-    regions.erase (regions.begin() + removedIndex);
-    regionList.updateContent();
-    selectRegion (juce::jmin (removedIndex, getNumRows() - 1));
-}
-
 void EditorComponent::updateSelectionInfo()
 {
     juce::String description;
-    if (const auto* active = getRegion (activeRegion))
+    if (const auto selected = regionPanel.selectedFrames())
     {
-        const auto range = active->frames;
+        const auto range = *selected;
         description << rangeText (range, sourceRate) << "  |  "
                     << formatTime (static_cast<double> (range.getLength()) / sourceRate)
                     << "  |  " << range.getLength() << " frames";
@@ -424,22 +276,19 @@ void EditorComponent::updateSelectionInfo()
 
 void EditorComponent::updateControls()
 {
-    const auto hasSelection = getRegion (activeRegion) != nullptr;
     zoomIn.setEnabled (waveform.hasTrack());
     zoomOut.setEnabled (waveform.hasTrack());
     fit.setEnabled (waveform.hasTrack());
     playhead.setEnabled (waveform.hasPlayhead());
-    preview.setEnabled (hasSelection);
+    preview.setEnabled (regionPanel.selectedFrames().has_value());
     loopPreview.setEnabled (waveform.hasTrack());
     preview.setButtonText (player.isActive() ? "Stop preview" : "Preview");
-    filename.setEnabled (hasSelection);
-    filenameSuffix.setEnabled (hasSelection);
-    remove.setEnabled (hasSelection);
-    folderButton.setEnabled (! loading && ! exports.isChoosing() && ! exports.isExporting());
-    exportWav.setEnabled (! regions.empty() && ! exports.isChoosing() && ! exports.isExporting());
+    const auto canExport = ! exports.isBusy();
+    folderButton.setEnabled (! loading && canExport);
+    exportWav.setEnabled (! regionPanel.getRegions().empty() && canExport);
     const auto retryFolder = exports.getRetryFolder();
     retryFailed.setVisible (retryFolder.has_value());
-    retryFailed.setEnabled (retryFolder.has_value() && ! exports.isChoosing() && ! exports.isExporting());
+    retryFailed.setEnabled (retryFolder.has_value() && canExport);
     if (retryFolder)
         retryFailed.setTooltip ("Retry with the original filenames in " + retryFolder->getFullPathName());
     const auto hasFoobar = foobar != nullptr && foobar->isAvailable();
@@ -497,18 +346,8 @@ void EditorComponent::resized()
     retryFailed.setBounds (actions.removeFromLeft (156));
     area.removeFromBottom (10);
 
-    auto side = area.removeFromRight (260);
+    regionPanel.setBounds (area.removeFromRight (260));
     area.removeFromRight (14);
-    regionsTitle.setBounds (side.removeFromTop (26));
-    auto nameControls = side.removeFromBottom (91);
-    filenameLabel.setBounds (nameControls.removeFromTop (23));
-    auto filenameRow = nameControls.removeFromTop (29);
-    filenameSuffix.setBounds (filenameRow.removeFromRight (44));
-    filename.setBounds (filenameRow);
-    nameControls.removeFromTop (7);
-    remove.setBounds (nameControls.removeFromLeft (116));
-    regionList.setBounds (side);
-
     selectionInfo.setBounds (area.removeFromBottom (28));
     waveform.setBounds (area);
 }
@@ -517,7 +356,7 @@ bool EditorComponent::keyPressed (const juce::KeyPress& key)
 {
     if (key.getKeyCode() == juce::KeyPress::spaceKey && preview.isEnabled())
     {
-        player.toggle();
+        player.toggle (regionPanel.selectedFrames());
         return true;
     }
     return false;

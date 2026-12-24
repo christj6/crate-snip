@@ -84,4 +84,18 @@ juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
            + " AIFF audio is unsupported.\nConvert the file to 24-bit AIFF or WAV and reopen it.";
 }
 
+juce::String checkAiffRegion (const juce::AudioFormatReader& reader, FrameRange region, const std::atomic_bool* cancelled)
+{
+    if (reader.input == nullptr || reader.getFormatName() != juce::AiffAudioFormat().getFormatName())
+        return {};
+
+    const auto soundBytes = readAiffSoundBytes (*reader.input, cancelled);
+    const auto bytesPerFrame = static_cast<juce::int64> (reader.numChannels) * (reader.bitsPerSample / 8);
+    // Check whole frames within SSND, excluding its offset bytes and any following chunks.
+    if (! soundBytes || bytesPerFrame <= 0 || region.getEnd() > *soundBytes / bytesPerFrame)
+        return cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff;
+
+    return {};
+}
+
 } // namespace cratesnip

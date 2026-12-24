@@ -3,6 +3,7 @@
 #include "Gapless.h"
 #include "Mp3Frames.h"
 #include "Mp3Reader.h"
+#include "PcmCache.h"
 #include "SurroundChannels.h"
 #include "WindowsAudio.h"
 
