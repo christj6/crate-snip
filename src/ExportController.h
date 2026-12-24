@@ -43,7 +43,7 @@ public:
     /** Cancels a running export, and calls back once the worker has stopped. */
     void cancelThenClose (std::function<void()> close);
 
-    bool isBusy() const { return choosing || exporting; }
+    bool isBusy() const { return folderPending || exporting; }
     bool isExporting() const { return exporting; }
     bool isClosing() const { return closeAfterExport != nullptr; }
 
@@ -73,11 +73,11 @@ private:
     std::atomic_bool& cancelFileJobs;
 
     std::unique_ptr<juce::FileChooser> chooser;
-    bool choosing = false;
+    bool folderPending = false;
     struct FolderCheck;
     std::unique_ptr<FolderCheck> folderCheck;
     bool exporting = false;
-    bool useSessionFolder = false;
+    bool folderNotSaved = false;
     juce::File exportFolder;
     std::optional<ExportBatch> retryBatch;
     std::function<void()> closeAfterExport;

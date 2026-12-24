@@ -12,7 +12,7 @@ namespace cratesnip
 
 inline constexpr auto aacDecoderName = "AAC (Windows Media Foundation)";
 
-bool isAacInput (const juce::File&);
+bool hasAacCandidateExtension (const juce::File&);
 
 std::unique_ptr<juce::AudioFormatReader> openAacReader (const juce::File&, std::unique_ptr<SourceFileAccess>,
                                                       const std::atomic_bool* cancelled);

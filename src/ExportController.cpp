@@ -96,7 +96,7 @@ void ExportController::showFolder (bool available)
         description = "Export folder  " + exportFolder.getFullPathName();
         if (! available)
             description += " (unavailable)";
-        else if (useSessionFolder)
+        else if (folderNotSaved)
             description += " (this window)";
     }
     onFolderChanged (description);
@@ -164,7 +164,7 @@ void ExportController::checkFolder (const juce::File& folder, std::function<void
     }
 
     folderCheck = std::move (check);
-    choosing = true;
+    folderPending = true;
     onStateChanged();
     startTimer (20);
 }
@@ -188,7 +188,7 @@ void ExportController::timerCallback()
 
     stopTimer();
     auto completed = std::move (folderCheck);
-    choosing = false;
+    folderPending = false;
     if (completed->previousStatus && getStatus() == checkingMessage)
         onStatus (*completed->previousStatus);
     onStateChanged();
@@ -201,7 +201,7 @@ void ExportController::openFolderChooser (const juce::File& initialFolder, std::
         return;
 
     chooser = std::make_unique<juce::FileChooser> ("Choose export folder", initialFolder, "*", false, false, &owner);
-    choosing = true;
+    folderPending = true;
     onStateChanged();
 
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
@@ -215,7 +215,7 @@ void ExportController::openFolderChooser (const juce::File& initialFolder, std::
 
 void ExportController::folderChosen (const juce::File& folder, std::vector<Region> cuts)
 {
-    choosing = false;
+    folderPending = false;
     if (folder == juce::File())
     {
         onStateChanged();
@@ -231,7 +231,7 @@ void ExportController::folderChosen (const juce::File& folder, std::vector<Regio
         }
 
         exportFolder = folder;
-        useSessionFolder = ! saveExportFolder (exportSettingsFile, folder);
+        folderNotSaved = ! saveExportFolder (exportSettingsFile, folder);
         showFolder (true);
         onStatus ({});
         if (! cuts.empty())

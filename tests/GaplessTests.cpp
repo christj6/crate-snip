@@ -113,7 +113,7 @@ int runGaplessTests()
 
     // ffmpeg's AAC encoder, measured: 1024 frames of priming, 3 s of real audio at 44.1 kHz.
     const auto editList = read (movie (soundTrack (44100, 1024, 3000)), "track.m4a");
-    check (editList && editList->skipFrames == 1024 && editList->lengthFrames == 132300 && editList->timescale == 44100,
+    check (editList && editList->skip == 1024 && editList->length == 132300 && editList->timescale == 44100,
            "an M4A edit list records the priming and real length");
     check (trimmed (44100, 134144, editList) == 132300, "the edit list trims a decoded AAC to its real length");
     check (trimmed (48000, 145980, editList) == 144000, "edit list values convert to the decoder's rate");
@@ -121,7 +121,7 @@ int runGaplessTests()
     const auto apple = read (movie (join ({ soundTrack (44100, 2112, 3000),
                                             iTunSmpb (" 00000000 00000840 000001CA 0000000000020F58 00000000") })),
                              "track.m4a");
-    check (apple && apple->skipFrames == 2112 && apple->lengthFrames == 0x20F58 && apple->timescale == 0,
+    check (apple && apple->skip == 2112 && apple->length == 0x20F58 && apple->timescale == 0,
            "iTunes' iTunSMPB tag is preferred to the edit list");
 
     // Invalid digits and overflowing lengths both used to turn this one-second cut into one frame.
@@ -135,12 +135,12 @@ int runGaplessTests()
 
     // LAME, measured: 576 frames of encoder delay plus the decoder's 529, then 756 of padding.
     const auto lame = read (mp3WithLameTag (576, 756), "track.mp3");
-    check (lame && lame->skipFrames == 1105, "the LAME tag's encoder delay plus the decoder's delay is skipped");
+    check (lame && lame->skip == 1105, "the LAME tag's encoder delay plus the decoder's delay is skipped");
     check (trimmed (44100, 133632, lame) == 132300, "the LAME tag's padding is trimmed from the end");
 
     // At 22.05 kHz, frames hold 576 samples, but JUCE reports twice the real length.
     const auto halfRate = read (mp3WithLameTag (576, 1242, true, 118), "track.mp3");
-    check (halfRate && halfRate->skipFrames == 1105 && halfRate->lengthFrames == 66150,
+    check (halfRate && halfRate->skip == 1105 && halfRate->length == 66150,
            "an MPEG-2 MP3's length comes from its recorded frame count");
     check (trimmed (22050, 133542, halfRate) == 66150, "the frame count corrects JUCE's doubled MPEG-2 length");
 
@@ -149,7 +149,7 @@ int runGaplessTests()
     static_cast<juce::uint8*> (protectedFrame.getData())[id3Bytes + 1] = 0xf2; // Clear the protection bit.
     protectedFrame.setSize (128);
     const auto protectedTag = read (protectedFrame, "track.mp3");
-    check (protectedTag && protectedTag->skipFrames == 1105 && protectedTag->lengthFrames == 66150,
+    check (protectedTag && protectedTag->skip == 1105 && protectedTag->length == 66150,
            "a short CRC-protected MPEG-2 stream keeps the standard Xing offset");
 
     check (! read (mp3WithLameTag (576, 756), "track.aac"), "formats without padding records are left alone");
@@ -160,17 +160,17 @@ int runGaplessTests()
     const auto lameTagged = mp3WithLameTag (576, 756);
     const juce::MemoryBlock lameFrame (static_cast<const char*> (lameTagged.getData()) + id3Bytes, lameTagged.getSize() - id3Bytes);
     const auto footer = read (join ({ id3v2 (16, true), lameFrame }), "track.mp3");
-    check (footer && footer->skipFrames == 1105, "an ID3v2 footer is skipped before the LAME tag");
+    check (footer && footer->skip == 1105, "an ID3v2 footer is skipped before the LAME tag");
 
     // Like the decoder, look past junk between the ID3v2 tag and the frame holding the LAME tag.
     const auto junk = read (join ({ id3v2 (16), juce::MemoryBlock (1000, true), lameFrame }), "track.mp3");
-    check (junk && junk->skipFrames == 1105 && junk->lengthFrames == -(576 + 756),
+    check (junk && junk->skip == 1105 && junk->length == -(576 + 756),
            "junk before the first frame doesn't hide the LAME tag");
 
     auto freeFormat = lameTagged;
     static_cast<juce::uint8*> (freeFormat.getData())[id3Bytes + 2] = 0;
     const auto freeFormatTag = read (freeFormat, "track.mp3");
-    check (freeFormatTag && freeFormatTag->skipFrames == 1105,
+    check (freeFormatTag && freeFormatTag->skip == 1105,
            "a free-format header still allows reading a LAME tag at the start");
 
     gapless_tests::testMp3FrameScanning (check);

@@ -12,7 +12,7 @@ namespace cratesnip
 struct Mp3Header
 {
     int sampleRate;
-    int bytes;
+    int frameBytes;
     int samplesPerFrame;
     int xingOffset;
     bool hasCrc;
@@ -52,7 +52,7 @@ std::optional<Mp3Start> findMp3Start (juce::InputStream&);
     plausible frame count, where the native reader's length applies. When that count is missing, zero or
     impossible, the native length is meaningless, so this counts past any damage instead.
 */
-std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+std::optional<Mp3FrameCount> countMp3Frames (juce::InputStream&, juce::int64 firstFrameByteOffset,
                                             const std::atomic_bool* cancelled);
 
 struct Mp3FrameIndex
@@ -64,7 +64,7 @@ struct Mp3FrameIndex
 /** Indexes complete standard-rate Layer III streams, including streams with Xing/Info tags.
     If the last frame is incomplete, truncatedAt receives the raw sample count before it.
 */
-std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream&, juce::int64 firstFrame,
+std::optional<Mp3FrameIndex> indexStandardMp3Frames (juce::InputStream&, juce::int64 firstFrameByteOffset,
                                                     const std::atomic_bool* cancelled,
                                                     std::optional<juce::int64>* truncatedAt = nullptr);
 

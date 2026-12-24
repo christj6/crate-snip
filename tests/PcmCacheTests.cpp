@@ -8,7 +8,7 @@
 #include <array>
 #include <iostream>
 
-int runAacAudioTests()
+int runPcmCacheTests()
 {
     int failures = 0;
     const auto check = [&] (bool ok, const char* description)
@@ -64,7 +64,7 @@ int runAacAudioTests()
     }
     const juce::ScopeGuard closeCache { [&] { CloseHandle (handle); } };
 
-    const auto deleted = cratesnip::deleteLeftoverDecodedAac (folder);
+    const auto deleted = cratesnip::deleteLeftoverPcmCaches (folder);
     check (deleted == 1 && ! leftover.exists(), "only the stale cache is removed");
     check (inUse.existsAsFile(), "an in-use cache is preserved");
     for (const auto& file : lookalikes)

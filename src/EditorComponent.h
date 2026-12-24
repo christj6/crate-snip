@@ -49,7 +49,7 @@ private:
     std::unique_ptr<FoobarRemote> foobar;
     juce::Label trackTitle, trackInfo, selectionInfo, folderInfo, status;
     juce::TextButton zoomIn { "Zoom in" }, zoomOut { "Zoom out" }, fit { "Fit track" }, playhead { "Playhead" };
-    juce::TextButton preview { "Preview" }, exportWav { "Export All" }, folderButton { "Export folder..." };
+    juce::TextButton preview { "Preview" }, exportAll { "Export All" }, folderButton { "Export folder..." };
     juce::TextButton retryFailed { "Retry failed cuts" };
     juce::ToggleButton loopPreview { "Loop preview" };
     juce::TextButton pauseFoobar { "Pause foobar2000" }, resumeFoobar { "Resume foobar2000" };

@@ -33,7 +33,7 @@ bool writeContinuousDecode (const juce::File& mp3, const juce::File& wavFile, ju
         return false;
 
     constexpr int blockFrames = 4096;
-    const auto skip = gapless ? gapless->skipFrames : 0;
+    const auto skip = gapless ? gapless->skip : 0;
     juce::AudioBuffer<float> block (channels, blockFrames);
     for (juce::int64 position = 0; position < skip + frames;)
     {

@@ -15,10 +15,10 @@ namespace cratesnip
 */
 struct GaplessInfo
 {
-    juce::int64 skipFrames = 0;
+    juce::int64 skip = 0;
 
     /** The real audio's length. A negative value is relative to the decoded length instead. */
-    std::optional<juce::int64> lengthFrames;
+    std::optional<juce::int64> length;
 
     /** Units per second of the values above, or 0 when they're already in decoded frames. */
     juce::uint32 timescale = 0;

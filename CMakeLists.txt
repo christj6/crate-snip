@@ -98,7 +98,6 @@ if(CRATE_SNIP_BUILD_TESTS)
     target_sources(CrateSnipTests
         PRIVATE
             ${CRATE_SNIP_SOURCES}
-            tests/AacAudioTests.cpp
             tests/AudioFormatProbe.cpp
             tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp
@@ -109,6 +108,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             tests/Mp3Benchmarks.cpp
             tests/Mp3FrameTests.cpp
             tests/Mp3PreviewProbe.cpp
+            tests/PcmCacheTests.cpp
             tests/RegionAudioTestHelpers.h
             tests/RegionAudioTests.cpp
             tests/RegionExportTests.cpp

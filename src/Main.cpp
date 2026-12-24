@@ -151,7 +151,7 @@ public:
     {
         auto request = LaunchRequest::parse (getCommandLineParameterArray());
         const auto workArea = openingWorkArea (request);
-        deleteLeftoverDecodedAac();
+        deleteLeftoverPcmCaches();
         mainWindow = std::make_unique<MainWindow> (std::move (request), workArea);
         mainWindow->open();
     }

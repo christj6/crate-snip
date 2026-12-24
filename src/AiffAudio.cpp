@@ -6,7 +6,7 @@
 namespace cratesnip
 {
 
-std::optional<juce::int64> readAiffSoundBytes (juce::InputStream& stream, const std::atomic_bool* cancelled)
+std::optional<juce::int64> countAiffSoundBytes (juce::InputStream& stream, const std::atomic_bool* cancelled)
 {
     const auto fileEnd = stream.getTotalLength();
     const auto savedPosition = stream.getPosition();
@@ -89,7 +89,7 @@ juce::String checkAiffRegion (const juce::AudioFormatReader& reader, FrameRange 
     if (reader.input == nullptr || reader.getFormatName() != juce::AiffAudioFormat().getFormatName())
         return {};
 
-    const auto soundBytes = readAiffSoundBytes (*reader.input, cancelled);
+    const auto soundBytes = countAiffSoundBytes (*reader.input, cancelled);
     const auto bytesPerFrame = static_cast<juce::int64> (reader.numChannels) * (reader.bitsPerSample / 8);
     // Check whole frames within SSND, excluding its offset bytes and any following chunks.
     if (! soundBytes || bytesPerFrame <= 0 || region.getEnd() > *soundBytes / bytesPerFrame)

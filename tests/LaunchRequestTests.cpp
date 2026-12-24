@@ -112,7 +112,7 @@ void testOddArguments()
 
 int runRegionAudioTests();
 int runWaveformViewTests();
-int runAacAudioTests();
+int runPcmCacheTests();
 int runGaplessTests();
 int runEditorComponentTests();
 int runFoobarRemoteTests();
@@ -202,7 +202,7 @@ int wmain (int argc, wchar_t* argv[])
     testOddArguments();
     failures += runRegionAudioTests();
     failures += runWaveformViewTests();
-    failures += runAacAudioTests();
+    failures += runPcmCacheTests();
     failures += runGaplessTests();
     failures += runEditorComponentTests();
     failures += runFoobarRemoteTests();

@@ -36,11 +36,11 @@ int benchmarkMp3Batch (const juce::String& mp3Path, const juce::String& outputPa
     auto tagsSource = source.createInputStream();
     const auto gapless = tagsSource != nullptr ? cratesnip::readGaplessInfo (*tagsSource, source) : std::nullopt;
     const auto rate = static_cast<juce::int64> (continuous->sampleRate);
-    const auto skip = gapless ? gapless->skipFrames : 0;
+    const auto skip = gapless ? gapless->skip : 0;
     auto length = continuous->lengthInSamples - skip;
-    if (gapless && gapless->lengthFrames)
+    if (gapless && gapless->length)
     {
-        const auto recorded = *gapless->lengthFrames;
+        const auto recorded = *gapless->length;
         const auto trimmed = recorded < 0 ? continuous->lengthInSamples + recorded : recorded;
         if (trimmed > 0)
             length = juce::jmin (length, trimmed);
