@@ -759,7 +759,38 @@ public:
         return true;
     }
 
+    using juce::AudioFormatReader::readMaxLevels;
+
+    void readMaxLevels (juce::int64 start, juce::int64 count, juce::Range<float>* levels, int channels) override
+    {
+        if (count != 1 || start < 0 || start >= lengthInSamples || channels < 1 || channels > static_cast<int> (numChannels))
+            return AudioFormatReader::readMaxLevels (start, count, levels, channels);
+
+        // Several pixels can cover the same sample at high zoom. Keep the decoder moving forward.
+        if (start != cachedFrame)
+        {
+            float* outputs[] { &cachedSample[0], &cachedSample[1] };
+            cachedFrame = -1;
+            if (! read (outputs, static_cast<int> (numChannels), start, 1))
+            {
+                for (int i = 0; i < channels; ++i)
+                    levels[i] = {};
+                return;
+            }
+            cachedFrame = start;
+        }
+
+        for (int i = 0; i < channels; ++i)
+        {
+            const auto value = cachedSample[static_cast<size_t> (i)];
+            levels[i] = { value, value };
+        }
+    }
+
 private:
+    juce::int64 cachedFrame = -1;
+    std::array<float, 2> cachedSample {};
+
     bool startAt (juce::int64 start)
     {
         decoder.reset();

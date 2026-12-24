@@ -442,21 +442,39 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
     return section;
 }
 
+// JUCE guesses an SDDS layout for classic 7- and 8-channel WAVs without a stored mask.
+static bool hasGuessedWavLayout (const juce::AudioFormatReader& reader)
+{
+    return (reader.numChannels == 7 || reader.numChannels == 8)
+           && reader.getFormatName() == juce::WavAudioFormat().getFormatName()
+           && reader.metadataValues.getValue ("ChannelMask", {}).isEmpty();
+}
+
 std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_ptr<juce::AudioFormatReader> reader,
                                                                   FrameRange region, bool looping)
 {
     if (reader == nullptr)
         return {};
 
-    // Preview plays in stereo. Mix every speaker in rather than playing only the first two channels.
-    // FLAC readers report JUCE's canonical layout, so use FLAC's standard channel order instead.
+    auto layout = reader->getChannelLayout();
+    if (hasGuessedWavLayout (*reader))
+        layout = juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels));
+
    #if JUCE_USE_FLAC
-    const auto isFlac = reader->getFormatName() == juce::FlacAudioFormat().getFormatName();
-   #else
-    constexpr auto isFlac = false;
+    // JUCE infers a canonical layout. Prefer the same speaker mask used for export.
+    if (reader->numChannels > 2 && reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
+    {
+        layout = juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels));
+        if (auto* input = reader->input)
+        {
+            const auto position = input->getPosition();
+            if (auto speakers = readFlacSurroundLayout (*input, reader->numChannels, nullptr))
+                layout = *speakers;
+            if (! input->setPosition (position))
+                return {};
+        }
+    }
    #endif
-    const auto layout = isFlac ? juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels))
-                               : reader->getChannelLayout();
     auto section = downmixToStereo (makeRegionReader (std::move (reader), region), layout);
     if (section == nullptr)
         return {};
@@ -1031,10 +1049,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     juce::WavAudioFormat wav;
     const auto channels = static_cast<int> (section.numChannels);
     const auto isSevenOrEightChannels = channels == 7 || channels == 8;
-    // JUCE infers an SDDS layout for classic 7- and 8-channel WAVs even without a stored mask.
-    const auto guessedWavLayout = isSevenOrEightChannels && reader->getFormatName() == wav.getFormatName()
-                                  && reader->metadataValues.getValue ("ChannelMask", {}).isEmpty();
-    if (layout.size() != channels || ! wav.isChannelLayoutSupported (layout) || guessedWavLayout)
+    if (layout.size() != channels || ! wav.isChannelLayoutSupported (layout) || hasGuessedWavLayout (*reader))
         layout = channels <= 2 ? juce::AudioChannelSet::canonicalChannelSet (channels)
                                : juce::AudioChannelSet::discreteChannels (channels);
 

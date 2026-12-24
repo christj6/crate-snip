@@ -30,7 +30,7 @@ std::array<float, 2> gainsFor (juce::AudioChannelSet::ChannelType type)
         return { 1.0f, 0.0f };
     if (isOneOf ({ T::right, T::wideRight }))
         return { 0.0f, 1.0f };
-    if (isOneOf ({ T::centre, T::topMiddle, T::topFrontCentre }))
+    if (isOneOf ({ T::centre, T::centreSurround, T::topMiddle, T::topFrontCentre, T::topRearCentre }))
         return { minus3dB, minus3dB };
     if (isOneOf ({ T::LFE, T::LFE2 }))
         return { 0.0f, 0.0f };
@@ -40,7 +40,7 @@ std::array<float, 2> gainsFor (juce::AudioChannelSet::ChannelType type)
     if (isOneOf ({ T::rightCentre, T::rightSurround, T::rightSurroundSide, T::rightSurroundRear,
                    T::topFrontRight, T::topRearRight, T::topSideRight }))
         return { 0.0f, minus3dB };
-    return { 0.5f, 0.5f }; // Rear centre and anything else unpaired.
+    return { 0.5f, 0.5f }; // Unrecognized positions contribute equally to both sides.
 }
 
 class StereoDownmixReader final : public juce::AudioFormatReader

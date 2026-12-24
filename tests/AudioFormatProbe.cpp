@@ -111,12 +111,12 @@ juce::var probeFile (juce::AudioFormatManager& formats, const juce::File& file, 
     juce::AudioBuffer<float> audition (previewChannels, count);
     preview.source->getNextAudioBlock ({ &audition, 0, count });
 
-    // Preview mixes three or more channels to stereo. FLAC uses its standard channel order.
+    // Use the independent WAV's speaker positions when checking the stereo preview.
     auto expectedPreview = decoded;
     if (channels > 2)
     {
-        const auto layout = reader->getFormatName() == "FLAC file" ? juce::AudioChannelSet::discreteChannels (channels)
-                                                                   : reader->getChannelLayout();
+        const auto layout = expectedWavMask != 0 ? juce::AudioChannelSet::fromWaveChannelMask (expectedWavMask)
+                                                 : reader->getChannelLayout();
         const auto gains = cratesnip::stereoDownmixGains (layout, channels);
         expectedPreview.setSize (2, count);
         expectedPreview.clear();
