@@ -1,5 +1,6 @@
 #include "RegionPreview.h"
 #include "FlacExport.h"
+#include "Mp3Track.h"
 #include "RegionAudio.h"
 #include "StereoDownmix.h"
 #include "WindowsAudio.h"
@@ -154,10 +155,10 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
 
     const std::array cuts { Region { region, {}, {} } };
     // Use the same frame-aligned decode as export, including the window for short loop edits.
-    Mp3ReadWindow decoded { cuts, {}, shortLoop ? loopContextFrames : 0, 0 };
     AudioOpenError failure;
-    auto reader = openTrackReader (formats, file, std::move (stream), *expectedVersion, cancelled, &failure,
-                                   mp3 ? &decoded : nullptr);
+    auto decoded = openTrackCuts (formats, file, std::move (stream), *expectedVersion,
+                                  { cuts, shortLoop ? loopContextFrames : 0 }, cancelled, &failure);
+    auto& reader = decoded.reader;
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
     if (decoded.failedToDecode (region))

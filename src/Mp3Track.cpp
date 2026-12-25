@@ -30,16 +30,16 @@ std::vector<FrameRange> joinTouchingSpans (std::span<const FrameRange> ordered)
 
 // The parts of the track to decode, in order and without overlap. They're split wherever a cut starts or
 // ends, so damage inside one cut leaves the audio of its neighbours complete.
-std::vector<FrameRange> requestedSpans (const Mp3ReadWindow& request)
+std::vector<FrameRange> requestedSpans (const CutRequest& request, juce::int64 trackFrames)
 {
-    const FrameRange available { 0, request.trackFrames };
+    const FrameRange available { 0, trackFrames };
     std::vector<FrameRange> spans;
     std::vector<juce::int64> edges;
     for (const auto& cut : request.cuts)
     {
         if (cut.frames.isEmpty() || ! available.contains (cut.frames))
             continue;
-        spans.push_back (padSpan (cut.frames, request.trackFrames, request.padding));
+        spans.push_back (padSpan (cut.frames, trackFrames, request.padding));
         edges.push_back (cut.frames.getStart());
         edges.push_back (cut.frames.getEnd());
     }
@@ -128,78 +128,89 @@ std::unique_ptr<juce::AudioFormatReader> openMp3Packets (juce::AudioFormat& form
     return reader;
 }
 
-// Decodes the wanted spans, which count from the first real sample, and records in the window the ones that decoded.
-std::unique_ptr<juce::AudioFormatReader> decodeMp3Spans (juce::AudioFormat& format, juce::AudioFormatReader& reader,
-                                                        SourceFileAccess& source, const SourceVersion& version,
-                                                        const std::vector<FrameRange>& wanted, juce::int64 firstFrame,
-                                                        const Mp3Scan& scan, Mp3ReadWindow& window,
-                                                        const std::atomic_bool* cancelled)
+OpenResult openLowRateMp3 (juce::AudioFormat& format, TrackSource& source, juce::int64 firstFrameByteOffset)
 {
-    auto raw = wanted;
-    for (auto& span : raw)
-        span += firstFrame;
-    // The spans are ordered and split at every cut boundary. Only a suffix can
-    // reach the incomplete packet. Never let JUCE turn it into a successful WAV.
-    if (scan.truncatedAt)
-        std::erase_if (raw, [&] (FrameRange span) { return span.getEnd() > *scan.truncatedAt; });
-    auto pcm = cacheMp3Audio (format, reader, source, version, raw, scan.index.get(), cancelled);
-    window.cachedFrames = joinTouchingSpans (std::span (wanted).first (pcm.completeRanges));
-    return std::move (pcm.reader);
+    if (auto reader = openLowRateMp3Reader (format, *source.stream, firstFrameByteOffset, source.version, source.cancelled))
+        return OpenResult::opened ({ trimToRealAudio (std::move (reader), source.gapless) });
+    return OpenResult::tryNext(); // Leave Windows Media available when the native decoder fails to open.
+}
+
+// Opens JUCE's own reader with the scanned length. The result still includes the encoder's padding.
+OpenResult openUntrimmedMp3 (juce::AudioFormat& format, TrackSource& source, const Mp3Scan& scan)
+{
+    if (source.isCancelled() || ! source.stream->setPosition (0))
+        return OpenResult::failed();
+
+    auto reader = scan.frames ? openMp3Packets (format, source.stream, scan.frames->bytes) : source.createReader (format);
+    if (reader == nullptr)
+        return OpenResult::tryNext();
+    if (scan.frames && reader->sampleRate == scan.frames->sampleRate)
+        reader->lengthInSamples = scan.frames->samples;
+    return OpenResult::opened ({ std::move (reader) });
 }
 
 } // namespace
 
-OpenResult openMp3 (juce::AudioFormat& format, TrackSource& source, Mp3ReadWindow* window)
+OpenResult openWholeMp3 (juce::AudioFormat& format, TrackSource& source)
 {
-    auto& stream = source.stream;
-    Mp3Scan scan;
-    if (const auto start = findMp3Start (*stream))
-    {
-        if (start->lowRate)
-        {
-            if (auto reader = openLowRateMp3Reader (format, *stream, start->offset, source.version, source.cancelled))
-                return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
-            return OpenResult::tryNext(); // Leave Windows Media available when the native decoder fails to open.
-        }
-        scan = cachedMp3Scan (*stream, start->offset, source.version, source.cancelled);
-        if (source.isCancelled())
-            return OpenResult::failed();
+    const auto start = findMp3Start (*source.stream);
+    if (start && start->lowRate)
+        return openLowRateMp3 (format, source, start->offset);
 
-        // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
-        // from what preview and export decode, so read it through the frame index instead.
-        if (window == nullptr && scan.index != nullptr)
-        {
-            std::unique_ptr<juce::InputStream> input (std::move (stream));
-            if (auto reader = openRandomAccessMp3Reader (input, scan.index))
-                return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
-            stream.reset (static_cast<SourceFileAccess*> (input.release()));
-        }
-    }
-    if (source.isCancelled() || ! stream->setPosition (0))
+    const auto scan = start ? cachedMp3Scan (*source.stream, start->offset, source.version, source.cancelled) : Mp3Scan();
+    if (source.isCancelled())
         return OpenResult::failed();
 
-    auto& verifiedStream = *stream; // Stays valid once the reader owns it.
-    auto reader = scan.frames ? openMp3Packets (format, stream, scan.frames->bytes) : source.createReader (format);
-    if (reader == nullptr)
-        return OpenResult::tryNext();
-
-    if (scan.frames && reader->sampleRate == scan.frames->sampleRate)
-        reader->lengthInSamples = scan.frames->samples;
-    if (window != nullptr)
+    // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
+    // from what preview and export decode, so read it through the frame index instead.
+    if (scan.index != nullptr)
     {
-        const auto playable = realAudioRange (*reader, source.gapless);
-        window->trackFrames = playable.getLength();
-        const auto wanted = requestedSpans (*window);
-        if (! wanted.empty())
-        {
-            // The spans already count from the first real sample, so the result must not be trimmed again.
-            auto cuts = decodeMp3Spans (format, *reader, verifiedStream, source.version, wanted, playable.getStart(),
-                                        scan, *window, source.cancelled);
-            return cuts != nullptr ? OpenResult::opened (std::move (cuts))
-                                   : OpenResult::failed ({ reader->getFormatName(), undecodableMp3 });
-        }
+        std::unique_ptr<juce::InputStream> input (std::move (source.stream));
+        if (auto reader = openRandomAccessMp3Reader (input, scan.index))
+            return OpenResult::opened ({ trimToRealAudio (std::move (reader), source.gapless) });
+        source.stream.reset (static_cast<SourceFileAccess*> (input.release()));
     }
-    return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
+
+    auto result = openUntrimmedMp3 (format, source, scan);
+    result.audio.reader = trimToRealAudio (std::move (result.audio.reader), source.gapless);
+    return result;
+}
+
+OpenResult openMp3Cuts (juce::AudioFormat& format, TrackSource& source, const CutRequest& request)
+{
+    const auto start = findMp3Start (*source.stream);
+    if (start && start->lowRate)
+        return openLowRateMp3 (format, source, start->offset);
+
+    const auto scan = start ? cachedMp3Scan (*source.stream, start->offset, source.version, source.cancelled) : Mp3Scan();
+    auto& stream = *source.stream; // Stays valid once the reader owns it.
+    auto result = openUntrimmedMp3 (format, source, scan);
+    if (result.status != OpenResult::Status::opened)
+        return result;
+
+    auto& reader = result.audio.reader;
+    const auto playable = realAudioRange (*reader, source.gapless);
+    const auto wanted = requestedSpans (request, playable.getLength());
+    if (wanted.empty())
+    {
+        reader = trimToRealAudio (std::move (reader), source.gapless);
+        return result;
+    }
+
+    // The wanted spans count from the first real sample, so the decoded cuts must not be trimmed again.
+    auto raw = wanted;
+    for (auto& span : raw)
+        span += playable.getStart();
+    // The spans are ordered and split at every cut boundary. Only a suffix can
+    // reach the incomplete packet. Never let JUCE turn it into a successful WAV.
+    if (scan.truncatedAt)
+        std::erase_if (raw, [&] (FrameRange span) { return span.getEnd() > *scan.truncatedAt; });
+
+    auto pcm = cacheMp3Audio (format, *reader, stream, source.version, raw, scan.index.get(), source.cancelled);
+    if (pcm.reader == nullptr)
+        return OpenResult::failed ({ reader->getFormatName(), undecodableMp3 });
+    return OpenResult::opened ({ std::move (pcm.reader), joinTouchingSpans (std::span (wanted).first (pcm.completeRanges)),
+                                 playable.getLength() });
 }
 
 } // namespace cratesnip
