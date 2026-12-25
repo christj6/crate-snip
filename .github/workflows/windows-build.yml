@@ -1,0 +1,38 @@
+name: Windows build
+
+# Standard GitHub-hosted runners are free for public repositories. Larger runners are always billed,
+# so keep runs-on set to a standard label.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run already in progress. Every commit on main gets its own run.
+concurrency:
+  group: windows-build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake -S . -B build -DCRATE_SNIP_BUILD_TESTS=ON
+
+      - name: Build the app and tests
+        run: cmake --build build --config Release --target CrateSnip CrateSnipTests --parallel
+
+      - name: Run the tests
+        timeout-minutes: 10
+        run: .\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe
