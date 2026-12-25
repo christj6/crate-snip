@@ -75,6 +75,8 @@ In the close prompt, **Keep editing**, **Enter** or **Esc** returns to the windo
 
 ## Troubleshooting
 
+CrateSnip keeps recent open, preview and export errors in `%APPDATA%\CrateSnip\CrateSnip.log`. The log stays on your computer and includes file paths, so remove private ones before sharing it.
+
 | Symptom | What to try |
 | --- | --- |
 | **Cut samples…** is missing or the editor fails to launch | Check for **CrateSnip launcher** under **Preferences → Components** in 64-bit foobar2000 v2. [Install the package](../README.md#install-in-foobar2000) and restart. The launcher looks for `CrateSnip.exe` beside `foo_cratesnip.dll`. |

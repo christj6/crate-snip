@@ -138,7 +138,7 @@ Automated probes render audio without testing the physical output device or the 
 4. Change the export folder in one window. Confirm that a new window picks up the change and the other open window keeps its original destination.
 5. Close a window containing regions. Check that **Keep editing** preserves them and that discarding them leaves exported WAVs intact.
 
-When reporting a failure, include the commit, build configuration, reproduction steps, expected and actual results, relevant error text and source properties. For playback problems, include the output device and mode. Remove private paths from shared logs.
+When reporting a failure, include the commit, build configuration, reproduction steps, expected and actual results, relevant error text or [log](using-cratesnip.md#troubleshooting) lines, and source properties. For playback problems, include the output device and mode. Remove private paths from shared logs.
 
 ## Where to make changes
 

@@ -1,5 +1,6 @@
 #include "PcmCache.h"
 #include "EditorComponent.h"
+#include "ErrorLog.h"
 #include "LaunchRequest.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -149,6 +150,8 @@ public:
 
     void initialise (const juce::String&) override
     {
+        errorLog = createErrorLog (getApplicationVersion());
+        juce::Logger::setCurrentLogger (errorLog.get());
         auto request = LaunchRequest::parse (getCommandLineParameterArray());
         const auto workArea = openingWorkArea (request);
         deleteLeftoverPcmCaches();
@@ -167,9 +170,11 @@ public:
     void shutdown() override
     {
         mainWindow = nullptr;
+        juce::Logger::setCurrentLogger (nullptr);
     }
 
 private:
+    std::unique_ptr<juce::Logger> errorLog;
     std::unique_ptr<MainWindow> mainWindow;
 };
 

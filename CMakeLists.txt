@@ -25,6 +25,8 @@ set(CRATE_SNIP_SOURCES
     src/DecodedAudio.h
     src/EditorComponent.cpp
     src/EditorComponent.h
+    src/ErrorLog.cpp
+    src/ErrorLog.h
     src/ExportController.cpp
     src/ExportController.h
     src/FlacExport.cpp
