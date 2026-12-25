@@ -226,8 +226,10 @@ CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader
 
         std::optional<PrimedMp3Reader> primed;
         juce::int64 position = 0;
+        size_t complete = 0;
         for (const auto range : wanted)
         {
+            const auto framesBefore = pcm->frames;
             if (cancelled != nullptr && cancelled->load())
                 return {};
 
@@ -241,15 +243,21 @@ CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader
                 || primed->reader->sampleRate != reader.sampleRate
                 || ! appendDecodedRange (*pcm, *primed->reader, range - primed->rawStart, position, cancelled))
             {
-                pcm.reset();
+                pcm->frames = framesBefore; // Leave out the part of this range that was decoded.
                 break;
             }
+            ++complete;
         }
 
         if (! source.setPosition (filePosition) || source.version() != version)
             return {};
-        if (pcm != nullptr)
-            return { std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName()), wanted.size(), {} };
+
+        // Damage gets another try with the continuous decode below. A full drive would only fail again there.
+        auto error = pcm->getWriteError();
+        if (error.isNotEmpty() && complete == 0)
+            return { {}, 0, std::move (error) };
+        if (error.isNotEmpty() || complete == wanted.size())
+            return { std::make_unique<PcmReader> (std::move (pcm), reader.getFormatName()), complete, std::move (error) };
     }
 
     auto decoded = decodeAvailableRanges (reader, wanted, source, version, cancelled);
