@@ -137,7 +137,8 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
             juce::StringArray errors;
             const auto preparing = std::chrono::steady_clock::now();
             auto preview = cratesnip::openVerifiedPreview (formats, file, version, cut, mode.looping);
-            const auto prepareMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - preparing).count();
+            const auto msSince = [] (auto before) { return std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - before).count(); };
+            auto prepareMs = msSince (preparing);
             if (preview.source == nullptr || preview.source->getTotalLength() != mode.frames || preview.source->isLooping() != mode.looping)
             {
                 errors.add ("Could not prepare the marked preview. " + preview.error);
@@ -146,11 +147,12 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
             {
                 cratesnip::BufferedPreview buffered (std::move (preview.source), readAhead);
                 buffered.waitUntilReady();
+                prepareMs = msSince (preparing);
                 juce::AudioTransportSource transport;
                 transport.prepareToPlay (blockSize, rate);
                 const auto attaching = std::chrono::steady_clock::now();
                 buffered.attachTo (transport);
-                attachMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - attaching).count();
+                attachMs = msSince (attaching);
                 transport.start();
 
                 // Render across loop wraps and beyond the one-shot end. Use normal-sized device blocks.
@@ -158,7 +160,10 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
                 const auto renderFrames = ((audioFrames + blockSize - 1) / blockSize + 1) * blockSize;
                 juce::AudioBuffer<float> playback (channels, renderFrames);
                 for (int frame = 0; frame < renderFrames; frame += blockSize)
+                {
+                    buffered.waitUntilReady(); // This loop renders faster than playback, so let the reader keep up.
                     transport.getNextAudioBlock ({ &playback, frame, blockSize });
+                }
 
                 previewMismatches = mismatches (playback, mode.looping, false);
                 if (transport.isPlaying() != mode.looping)

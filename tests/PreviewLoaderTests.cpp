@@ -99,6 +99,63 @@ void testStalledFile (const Check& check)
     worker.removeAllJobs (false, -1);
 }
 
+/** Fails one read after writing part of it, as a decoder can when its file becomes unreadable. */
+class FailingReader final : public juce::AudioFormatReader
+{
+public:
+    static constexpr juce::int64 firstFailedFrame = 4096;
+
+    FailingReader() : AudioFormatReader (nullptr, "Failing file")
+    {
+        sampleRate = rate;
+        numChannels = 2;
+        lengthInSamples = rate;
+        bitsPerSample = 32;
+        usesFloatingPointData = true;
+    }
+
+    bool readSamples (int* const* dest, int channels, int offset, juce::int64 start, int count) override
+    {
+        const auto fails = ! failed && start >= firstFailedFrame;
+        failed = failed || fails;
+        if (fails)
+            failedFrames = { start, start + count };
+        for (int channel = 0; channel < channels; ++channel)
+            if (dest[channel] != nullptr)
+                juce::FloatVectorOperations::fill (reinterpret_cast<float*> (dest[channel]) + offset, 0.5f, fails ? count / 2 : count);
+        return ! fails;
+    }
+
+    cratesnip::FrameRange failedFrames; // Read this once the preview is ready.
+
+private:
+    bool failed = false;
+};
+
+void testFailedRead (const Check& check)
+{
+    juce::TimeSliceThread readAhead ("Failed read test");
+    if (! readAhead.startThread())
+    {
+        check (false, "start the failed read thread");
+        return;
+    }
+
+    auto reader = std::make_unique<FailingReader>();
+    const auto& failing = *reader;
+    cratesnip::BufferedPreview preview (std::make_unique<juce::AudioFormatReaderSource> (reader.release(), true), readAhead);
+    preview.waitUntilReady();
+
+    juce::AudioBuffer<float> output (2, 12000);
+    preview.getNextAudioBlock (juce::AudioSourceChannelInfo (output));
+    const auto failed = failing.failedFrames;
+    bool matches = ! failed.isEmpty() && failed.getEnd() < output.getNumSamples();
+    for (int channel = 0; channel < output.getNumChannels(); ++channel)
+        for (int frame = 0; frame < output.getNumSamples(); ++frame)
+            matches = matches && region_tests::near (output.getSample (channel, frame), failed.contains (frame) ? 0.0f : 0.5f);
+    check (matches, "a failed read plays as silence and the audio after it stays in place");
+}
+
 class DispatchDeadline final : private juce::Timer
 {
 public:
@@ -171,6 +228,7 @@ int runPreviewLoaderTests()
     };
 
     testStalledFile (check);
+    testFailedRead (check);
 
     const juce::TemporaryFile track (".wav");
     juce::WavAudioFormat wav;

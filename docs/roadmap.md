@@ -34,7 +34,7 @@ The earlier seek-based path took 704–915 ms to attach a 4,097-frame loop 177 s
 2. Measure how long the worker takes to prepare each loop, and confirm that attaching it on the UI thread stays near zero.
 3. Drag a boundary rapidly across the size threshold. Check that the UI stays responsive and the final drag determines the audible loop. Compare the result with a continuous decode.
 
-[Preview setup](../src/PreviewPlayer.cpp#L55-L112) · [Preview worker](../src/PreviewLoader.cpp) · [MP3 boundary tests](testing.md#check-mp3-boundaries)
+[Preview setup](../src/PreviewPlayer.cpp#L55-L119) · [Preview worker](../src/PreviewLoader.cpp) · [MP3 boundary tests](testing.md#check-mp3-boundaries)
 
 ## Windows behavior to verify
 
@@ -44,7 +44,7 @@ These are open questions. Record the Windows version, device or network conditio
 
 Use a known cut with an impulse at its end. Record loopback output at several buffer sizes and compare the final impulse with the exported WAV. Check natural completion and manual **Stop preview** separately. The full tail should play on natural completion, and manual stop should release the device promptly for exclusive foobar2000 playback.
 
-[Preview shutdown](../src/PreviewPlayer.cpp#L114-L158) · [Existing preview tests](../tests/RegionPreviewTests.cpp)
+[Preview shutdown](../src/PreviewPlayer.cpp#L121-L165) · [Existing preview tests](../tests/RegionPreviewTests.cpp)
 
 ### Can a user switch away from an offline export share?
 

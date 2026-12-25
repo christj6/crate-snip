@@ -42,6 +42,7 @@ public:
 
 private:
     int useTimeSlice() override;
+    void readChunk (juce::int64 start);
 
     static constexpr int capacity = 32768, chunkFrames = 2048;
 

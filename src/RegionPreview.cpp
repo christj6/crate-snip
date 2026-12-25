@@ -141,6 +141,23 @@ void BufferedPreview::attachTo (juce::AudioTransportSource& transport)
     transport.setSource (input, 0, nullptr, readerRate);
 }
 
+void BufferedPreview::readChunk (juce::int64 start)
+{
+    // juce::AudioFormatReaderSource ignores failed reads, which can leave old or partly decoded audio behind.
+    auto& reader = *source->getAudioFormatReader();
+    chunk.clear();
+    for (int offset = 0; offset < chunkFrames;)
+    {
+        const auto frame = isLooping() ? (start + offset) % reader.lengthInSamples : start + offset;
+        const auto frames = static_cast<int> (juce::jmin (static_cast<juce::int64> (chunkFrames - offset), reader.lengthInSamples - frame));
+        if (frames <= 0)
+            return; // Past the end of a one-shot preview.
+        if (! reader.read (&chunk, offset, frames, frame, true, true))
+            chunk.clear (offset, frames);
+        offset += frames;
+    }
+}
+
 int BufferedPreview::useTimeSlice()
 {
     constexpr int msUntilNextCheck = 20;
@@ -152,8 +169,7 @@ int BufferedPreview::useTimeSlice()
         start = bufferedEnd;
     }
 
-    source->setNextReadPosition (start);
-    source->getNextAudioBlock (juce::AudioSourceChannelInfo (chunk));
+    readChunk (start);
 
     {
         const juce::ScopedLock sl (lock);

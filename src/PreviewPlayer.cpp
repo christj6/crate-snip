@@ -70,6 +70,13 @@ void PreviewPlayer::apply (FrameRange bounds, ReadyPreview ready)
 {
     if (ready.preview == nullptr)
     {
+        // The region changed while this was being opened, so the error may no longer apply.
+        if (bounds != requestedRange)
+        {
+            start();
+            return;
+        }
+
         stop();
         onError (ready.error);
         return;
