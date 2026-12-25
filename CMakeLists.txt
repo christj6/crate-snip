@@ -40,6 +40,8 @@ set(CRATE_SNIP_SOURCES
     src/Mp3PreviewLoader.h
     src/Mp3Reader.cpp
     src/Mp3Reader.h
+    src/Mp3Track.cpp
+    src/Mp3Track.h
     src/PcmCache.cpp
     src/PcmCache.h
     src/PreviewPlayer.cpp
@@ -62,6 +64,8 @@ set(CRATE_SNIP_SOURCES
     src/SurroundChannels.h
     src/TemporaryExport.cpp
     src/TemporaryExport.h
+    src/TrackSource.cpp
+    src/TrackSource.h
     src/WaveformView.cpp
     src/WaveformView.h
     src/WindowsAudio.cpp

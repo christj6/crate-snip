@@ -8,6 +8,9 @@ namespace cratesnip
 // The start frame is included and the end frame is excluded.
 using FrameRange = juce::Range<juce::int64>;
 
+/** Extends a span by the padding on each side, within the track. */
+FrameRange padSpan (FrameRange, juce::int64 length, juce::int64 padding);
+
 struct Region
 {
     FrameRange frames;

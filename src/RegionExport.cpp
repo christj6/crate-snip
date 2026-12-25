@@ -1,6 +1,7 @@
 #include "RegionExport.h"
 #include "AiffAudio.h"
 #include "FlacExport.h"
+#include "Mp3Track.h"
 #include "RegionAudio.h"
 #include "TemporaryExport.h"
 
@@ -128,11 +129,10 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
         return std::vector<ExportResult> (regions.size(), { {}, sourceAccessError (*stream) });
 
     AudioOpenError failure;
-    Mp3ReadWindow batch { regions };
-    auto reader = openTrackReader (formats, source, std::move (stream), version, cancelled, &failure, &batch);
+    const auto batch = openTrackCuts (formats, source, std::move (stream), version, { regions }, cancelled, &failure);
     if (cancelled != nullptr && cancelled->load())
         return {};
-    if (reader == nullptr)
+    if (batch.reader == nullptr)
         return std::vector<ExportResult> (regions.size(), { {}, failure.message.isNotEmpty() ? failure.message : unreadableRegion });
 
     std::vector<ExportResult> results;
@@ -148,7 +148,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
             continue;
         }
 
-        results.push_back (exportRegionFromReader (reader.get(), *frames,
+        results.push_back (exportRegionFromReader (batch.reader.get(), *frames,
                                                    folder.getChildFile (regionFilename (region)), cancelled));
     }
     return results;
