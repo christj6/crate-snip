@@ -1,9 +1,9 @@
 #include "RegionPreview.h"
+#include "AudioFormats.h"
 #include "FlacExport.h"
 #include "Mp3Track.h"
 #include "RegionAudio.h"
 #include "StereoDownmix.h"
-#include "WindowsAudio.h"
 
 #include <array>
 #include <limits>
@@ -23,7 +23,7 @@ std::unique_ptr<juce::AudioFormatReaderSource> makePreviewSource (std::unique_pt
 
    #if JUCE_USE_FLAC
     // JUCE infers a canonical layout. Prefer the same speaker mask used for export.
-    if (reader->numChannels > 2 && reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
+    if (reader->numChannels > 2 && isFlacReader (*reader))
     {
         layout = juce::AudioChannelSet::discreteChannels (static_cast<int> (reader->numChannels));
         if (auto* input = reader->input)
@@ -246,7 +246,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (stream->version() != expectedVersion)
         return { {}, sourceAccessError (*stream) };
 
-    const auto mp3 = file.hasFileExtension ("mp3");
+    const auto mp3 = hasMp3Extension (file);
     const auto shortLoop = mp3 && looping && region.getStart() >= 0 && ! region.isEmpty()
                            && region.getLength() <= maxShortLoopFrames;
     if (cancelled != nullptr && cancelled->load())
