@@ -1,5 +1,10 @@
 #include "ErrorLog.h"
 
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <array>
 #include <iostream>
 
@@ -59,6 +64,30 @@ int runErrorLogTests()
     check (missing == 0, "windows writing to the log at the same time keep every entry");
     check (juce::StringArray::fromLines (text.trimEnd()).size() == static_cast<int> (writers.size()) * sessions * entriesPerSession,
            "each log entry stays on its own line");
+
+    // An entry waits for a file that another program holds, and is written while the window is still open.
+    {
+        const auto log = cratesnip::createErrorLog ("test", file);
+        juce::InterProcessLock otherWindow ("CrateSnip.ErrorLog");
+        check (otherWindow.enter (5000), "take the log's lock");
+        const auto handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ, 0, nullptr,
+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check (handle != INVALID_HANDLE_VALUE, "hold the log file open");
+
+        juce::Logger::setCurrentLogger (log.get());
+        cratesnip::logError ("Open", juce::File(), "delayed");
+        juce::Logger::setCurrentLogger (nullptr);
+        juce::Thread::sleep (700); // Longer than one attempt to take the lock.
+        otherWindow.exit();
+        juce::Thread::sleep (700); // The lock is free, but the file still can't be opened.
+        if (handle != INVALID_HANDLE_VALUE)
+            CloseHandle (handle);
+
+        const auto written = [&] { return file.loadFileAsString().contains ("delayed"); };
+        for (int i = 0; i < 100 && ! written(); ++i)
+            juce::Thread::sleep (50);
+        check (written(), "an entry is kept until the log file is free");
+    }
 
     // A log past its limit keeps the newest entries.
     check (file.replaceWithText (juce::String::repeatedString ("old entry\r\n", 30000)), "write an oversized log");
