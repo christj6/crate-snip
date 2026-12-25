@@ -1,7 +1,6 @@
 #include "ErrorLog.h"
 
 #include <mutex>
-#include <utility>
 
 namespace cratesnip
 {
@@ -22,7 +21,18 @@ public:
     ~ErrorLog() override
     {
         stopThread (-1);
-        writePending();
+
+        // Closing can't wait indefinitely. After the deadline, an unlocked write is the last chance to keep the lines.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+        while (! writeInTurn())
+        {
+            if (juce::Time::getMillisecondCounterHiRes() >= deadline)
+            {
+                writePending (false);
+                break;
+            }
+            juce::Thread::sleep (50);
+        }
     }
 
 private:
@@ -38,35 +48,54 @@ private:
 
     void run() override
     {
+        auto written = true;
         while (! threadShouldExit())
         {
-            wait (-1);
-            writePending();
+            // Another window or program can hold the file for a while. Keep the lines until it lets go.
+            wait (written ? -1 : retryMs);
+            written = writeInTurn();
         }
     }
 
-    void writePending()
+    // These return false, with the lines still pending, if the file can't be written yet.
+    bool writeInTurn()
+    {
+        if (! hasPending())
+            return true;
+        if (! fileLock.enter (retryMs))
+            return false;
+        const auto written = writePending (true);
+        fileLock.exit();
+        return written;
+    }
+
+    bool writePending (bool canTrim)
     {
         const auto lines = [this]
         {
             const std::lock_guard lock (mutex);
-            return std::exchange (pending, {});
+            return pending;
         }();
-        if (lines.isEmpty())
-            return;
 
-        // Don't let another window that has stopped responding keep this one from closing.
-        constexpr int lockTimeoutMs = 5000;
-        const auto locked = fileLock.enter (lockTimeoutMs);
         constexpr juce::int64 maxBytes = 256 * 1024, trimmedBytes = 128 * 1024;
-        if (locked && file.getSize() > maxBytes)
+        if (canTrim && file.getSize() > maxBytes)
             juce::FileLogger::trimFileSize (file, trimmedBytes);
         file.getParentDirectory().createDirectory();
-        file.appendText (lines, false, false, nullptr);
-        if (locked)
-            fileLock.exit();
+        if (! file.appendText (lines, false, false, nullptr))
+            return false;
+
+        const std::lock_guard lock (mutex);
+        pending = pending.substring (lines.length()); // Keep lines that arrived during the write.
+        return true;
     }
 
+    bool hasPending()
+    {
+        const std::lock_guard lock (mutex);
+        return pending.isNotEmpty();
+    }
+
+    static constexpr int retryMs = 500;
     const juce::String version;
     const juce::File file;
     juce::InterProcessLock fileLock { "CrateSnip.ErrorLog" };
