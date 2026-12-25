@@ -14,6 +14,8 @@ cmake --build build --config Release --target CrateSnipTests --parallel
 
 Stop if a build command fails so you do not test an old executable. A successful run prints `All CrateSnip tests passed` and exits with code 0. The suite covers launch arguments, naming, waveform editing, preview, export, damaged input, cache cleanup and editor interactions. No foobar2000 SDK, player or FFmpeg installation is required for this step.
 
+GitHub runs the same Release build and tests on every pull request and every push to `main`, using the [Windows build workflow](../.github/workflows/windows-build.yml). It does not build the foobar2000 launcher or run the format, MP3 accuracy and manual checks below.
+
 | What changed? | Add these checks |
 | --- | --- |
 | A decoder or file extension | [Format sweep](#check-audio-formats) and [individual file probe](#check-a-specific-file) |
