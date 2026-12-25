@@ -54,7 +54,7 @@ private:
     juce::ToggleButton loopPreview { "Loop preview" };
     juce::TextButton pauseFoobar { "Pause foobar2000" }, resumeFoobar { "Resume foobar2000" };
 
-    PreviewPlayer player { formats, request.file };
+    PreviewPlayer player { request.file };
     ExportController exports { *this, request.file, exportSettingsFile, fileJobs, cancelFileJobs };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EditorComponent)

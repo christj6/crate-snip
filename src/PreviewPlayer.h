@@ -1,7 +1,6 @@
 #pragma once
 
-#include "Mp3PreviewLoader.h"
-#include "RegionPreview.h"
+#include "PreviewLoader.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -13,7 +12,7 @@ namespace cratesnip
 class PreviewPlayer final : private juce::Timer
 {
 public:
-    PreviewPlayer (juce::AudioFormatManager&, juce::File source);
+    explicit PreviewPlayer (juce::File source);
     ~PreviewPlayer() override;
 
     std::function<void (std::optional<juce::int64>)> onFrameChanged;
@@ -22,8 +21,8 @@ public:
 
     void setSourceVersion (const std::optional<SourceVersion>& version) { sourceVersion = version; }
 
-    /** True while a preview plays or an MP3 preview is being prepared. */
-    bool isActive() const { return previewSource != nullptr || mp3Preview.isPending(); }
+    /** True while a preview plays or one is being prepared. */
+    bool isActive() const { return previewSource != nullptr || loader.isPending(); }
 
     void toggle (std::optional<FrameRange> selection);
     void stop();
@@ -31,30 +30,29 @@ public:
     /** Restarts an active preview after the loop setting changes. */
     void setLooping (bool);
 
-    /** Call after the active region's bounds change, so an MP3 preview being prepared uses the new ones. */
+    /** Call after the active region's bounds change, so the preview uses the new ones. */
     void regionResized (FrameRange);
 
 private:
     void timerCallback() override;
     void start();
-    void apply (FrameRange, VerifiedPreview);
+    void apply (FrameRange, ReadyPreview);
     juce::int64 currentFrame() const;
 
-    juce::AudioFormatManager& formats;
     const juce::File source;
     std::optional<SourceVersion> sourceVersion;
 
     juce::AudioDeviceManager deviceManager;
     juce::TimeSliceThread readAhead { "CrateSnip preview" };
-    std::unique_ptr<BufferedPreview> previewSource;
+    std::unique_ptr<BufferedPreview, DeleteOnWorker> previewSource;
     juce::AudioTransportSource transport;
     juce::AudioSourcePlayer player;
     bool looping = false;
     FrameRange requestedRange, previewRange;
     double previewStartedAtMs = 0;
-    Mp3PreviewLoader mp3Preview { [this] (FrameRange frames, bool, VerifiedPreview prepared)
+    PreviewLoader loader { readAhead, [this] (FrameRange frames, ReadyPreview ready)
     {
-        apply (frames, std::move (prepared));
+        apply (frames, std::move (ready));
     } };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PreviewPlayer)

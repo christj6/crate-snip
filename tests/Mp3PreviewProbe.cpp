@@ -145,6 +145,7 @@ int probeMp3PreviewAccuracy (const juce::String& mp3Path, bool nearEnd)
             else
             {
                 cratesnip::BufferedPreview buffered (std::move (preview.source), readAhead);
+                buffered.waitUntilReady();
                 juce::AudioTransportSource transport;
                 transport.prepareToPlay (blockSize, rate);
                 const auto attaching = std::chrono::steady_clock::now();

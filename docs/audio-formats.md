@@ -111,7 +111,7 @@ If damage prevents indexing, preview and export fall back to continuous decoding
 
 ## Temporary files and space
 
-AAC, Windows Media and low-rate MP3s can take longer to open because CrateSnip decodes them into temporary PCM audio. Standard-rate MP3 preview and export can cache selected ranges. The editor prepares previews on a worker and reuses a nearby in-memory window for MP3 loops of up to 4,096 frames.
+AAC, Windows Media and low-rate MP3s can take longer to open because CrateSnip decodes them into temporary PCM audio. Standard-rate MP3 preview and export can cache selected ranges. The editor prepares previews of every format on a worker and reuses a nearby in-memory window for MP3 loops of up to 4,096 frames.
 
 Allow about **21 MB per minute** of stereo PCM at 44.1 kHz, or **10.6 MB** at 22.05 kHz. The estimate is four bytes × sample rate × channels × seconds. An hour of stereo at 44.1 kHz takes about 1.27 GB in the temporary folder, in addition to space for exported WAVs.
 

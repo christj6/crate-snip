@@ -1,5 +1,5 @@
 #include "Gapless.h"
-#include "Mp3PreviewLoader.h"
+#include "PreviewLoader.h"
 #include "RegionExport.h"
 #include "RegionPreview.h"
 #include "SequentialCut.h"
@@ -194,29 +194,28 @@ bool checkShortLoopEdits (const juce::File& file, const cratesnip::SourceVersion
     constexpr int blockSize = 512;
     const cratesnip::FrameRange first { start + 83, start + 91 }, latest { start + 89, start + 102 };
     auto* messages = juce::MessageManager::getInstance();
-    std::unique_ptr<cratesnip::BufferedPreview> playing;
+    std::optional<cratesnip::PreviewLoader> loader;
+    std::unique_ptr<cratesnip::BufferedPreview, cratesnip::DeleteOnWorker> playing; // Released before the loader.
     juce::AudioTransportSource transport;
     transport.prepareToPlay (blockSize, 44100);
     std::shared_ptr<const cratesnip::PreviewPcmWindow> firstWindow;
     int delivered = 0;
     bool matched = true, uiTick = false;
 
-    std::optional<cratesnip::Mp3PreviewLoader> loader;
-    loader.emplace ([&] (cratesnip::FrameRange frames, bool looping, cratesnip::VerifiedPreview prepared)
+    loader.emplace (readAhead, [&] (cratesnip::FrameRange frames, cratesnip::ReadyPreview prepared)
     {
         const auto expected = delivered == 0 ? first : latest;
-        const auto expectedLoop = delivered++ < 2;
-        if (frames != expected || looping != expectedLoop || prepared.source == nullptr
-            || prepared.source->isLooping() != looping || (looping && prepared.loopCache == nullptr))
+        const auto looping = delivered++ < 2;
+        if (frames != expected || prepared.preview == nullptr
+            || prepared.preview->isLooping() != looping || (looping && prepared.loopCache == nullptr))
         {
             matched = false;
             messages->stopDispatchLoop();
             return;
         }
 
-        auto next = std::make_unique<cratesnip::BufferedPreview> (std::move (prepared.source), readAhead);
-        next->attachTo (transport);
-        playing = std::move (next);
+        prepared.preview->attachTo (transport);
+        playing = std::move (prepared.preview);
         transport.start();
         juce::AudioBuffer<float> output (reference.getNumChannels(), blockSize);
         transport.getNextAudioBlock ({ &output, 0, blockSize });
@@ -318,6 +317,7 @@ int benchmarkMp3Loops (const juce::String& mp3Path, int iterations)
                 return 1;
             }
             cratesnip::BufferedPreview buffered (std::move (preview.source), readAhead);
+            buffered.waitUntilReady();
             juce::AudioTransportSource transport;
             transport.prepareToPlay (blockSize, rate);
 
