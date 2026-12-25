@@ -5,6 +5,12 @@
 namespace cratesnip
 {
 
+FrameRange padSpan (FrameRange span, juce::int64 length, juce::int64 padding)
+{
+    return { span.getStart() - juce::jmin (padding, span.getStart()),
+             span.getEnd() + juce::jmin (padding, length - span.getEnd()) };
+}
+
 juce::String formatTime (double seconds)
 {
     const auto milliseconds = static_cast<juce::int64> (std::llround (seconds * 1000.0));
