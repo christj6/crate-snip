@@ -1,4 +1,5 @@
 #include "AiffAudio.h"
+#include "AudioFormats.h"
 
 #include <array>
 #include <cstring>
@@ -76,7 +77,7 @@ juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
     if (depth == 32 || (! reader.usesFloatingPointData && (depth == 8 || depth == 16 || depth == 24)))
         return {};
 
-    if (reader.getFormatName() != juce::AiffAudioFormat().getFormatName())
+    if (! isAiffReader (reader))
         return {};
 
     return juce::String (depth) + "-bit "
@@ -86,7 +87,7 @@ juce::String aiffDecodingError (const juce::AudioFormatReader& reader)
 
 juce::String checkAiffRegion (const juce::AudioFormatReader& reader, FrameRange region, const std::atomic_bool* cancelled)
 {
-    if (reader.input == nullptr || reader.getFormatName() != juce::AiffAudioFormat().getFormatName())
+    if (reader.input == nullptr || ! isAiffReader (reader))
         return {};
 
     const auto soundBytes = countAiffSoundBytes (*reader.input, cancelled);

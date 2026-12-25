@@ -21,6 +21,8 @@ juce_add_gui_app(CrateSnip
 set(CRATE_SNIP_SOURCES
     src/AiffAudio.cpp
     src/AiffAudio.h
+    src/AudioFormats.cpp
+    src/AudioFormats.h
     src/DecodedAudio.cpp
     src/DecodedAudio.h
     src/EditorComponent.cpp
