@@ -45,10 +45,10 @@ FrameRange padSpan (FrameRange span, juce::int64 length, juce::int64 padding)
              span.getEnd() + juce::jmin (padding, length - span.getEnd()) };
 }
 
-#if JUCE_USE_MP3AUDIOFORMAT
 namespace
 {
 
+#if JUCE_USE_MP3AUDIOFORMAT
 std::vector<FrameRange> joinTouchingSpans (std::span<const FrameRange> ordered)
 {
     std::vector<FrameRange> joined;
@@ -167,7 +167,7 @@ std::unique_ptr<juce::AudioFormatReader> decodeMp3Spans (juce::AudioFormat& form
                                                         SourceFileAccess& source, const SourceVersion& version,
                                                         const std::vector<FrameRange>& wanted, juce::int64 firstFrame,
                                                         const Mp3Scan& scan, Mp3ReadWindow& window,
-                                                        const std::atomic_bool* cancelled, AudioOpenError* failure)
+                                                        const std::atomic_bool* cancelled)
 {
     auto raw = wanted;
     for (auto& span : raw)
@@ -177,126 +177,185 @@ std::unique_ptr<juce::AudioFormatReader> decodeMp3Spans (juce::AudioFormat& form
     if (scan.truncatedAt)
         std::erase_if (raw, [&] (FrameRange span) { return span.getEnd() > *scan.truncatedAt; });
     auto pcm = cacheMp3Audio (format, reader, source, version, raw, scan.index.get(), cancelled);
-    if (pcm.reader == nullptr && failure != nullptr)
-        *failure = { reader.getFormatName(), undecodableMp3 };
     window.cachedFrames = joinTouchingSpans (std::span (wanted).first (pcm.completeRanges));
     return std::move (pcm.reader);
 }
-
-} // namespace
 #endif
 
-std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
-                                                        std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
-                                                        const std::atomic_bool* cancelled, AudioOpenError* failure,
-                                                        [[maybe_unused]] Mp3ReadWindow* mp3Window)
+// What happened when one decoder tried a track. An opener that returns tryNext must leave the source's stream in
+// place for the next decoder. A failure stops the search, with an empty error when there's nothing specific to report.
+struct OpenResult
 {
-    const auto gapless = readGaplessInfo (*stream, file);
-    if (! stream->setPosition (0))
-        return {};
+    enum class Status { opened, tryNext, failed };
 
-    if (hasAacCandidateExtension (file))
-        return trimToRealAudio (openAacReader (file, std::move (stream), cancelled), gapless);
+    static OpenResult opened (std::unique_ptr<juce::AudioFormatReader> reader) { return { Status::opened, std::move (reader), {} }; }
+    static OpenResult tryNext() { return { Status::tryNext, {}, {} }; }
+    static OpenResult failed (AudioOpenError reason = {}) { return { Status::failed, {}, std::move (reason) }; }
+
+    Status status;
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    AudioOpenError error;
+};
+
+struct TrackSource
+{
+    const juce::File& file;
+    std::unique_ptr<SourceFileAccess> stream;
+    const SourceVersion& version;
+    const std::optional<GaplessInfo> gapless;
+    const std::atomic_bool* cancelled;
+    bool isCancelled() const { return cancelled != nullptr && cancelled->load(); }
+};
+
+// For decoders with nothing to fall back on.
+OpenResult openedOrFailed (std::unique_ptr<juce::AudioFormatReader> reader, const TrackSource& source)
+{
+    return reader != nullptr ? OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless)) : OpenResult::failed();
+}
+
+// The reader takes the stream on success. Otherwise the stream stays with the source.
+std::unique_ptr<juce::AudioFormatReader> createReader (juce::AudioFormat& format, TrackSource& source)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (source.stream.get(), false));
+    if (reader != nullptr)
+        source.stream.release(); // Owned by the reader.
+    return reader;
+}
+
+#if JUCE_USE_WINDOWS_MEDIA_FORMAT
+OpenResult openWindowsMedia (juce::AudioFormat& format, TrackSource& source)
+{
+    return openedOrFailed (openWindowsMediaReader (format, std::move (source.stream), source.version, source.cancelled), source);
+}
+#endif
+
+OpenResult openAiff (juce::AudioFormat& format, TrackSource& source)
+{
+    // A truncated SSND can leave JUCE without a sound-data offset despite a valid COMM.
+    if (! countAiffSoundBytes (*source.stream, source.cancelled))
+        return OpenResult::failed ({ format.getFormatName(), source.isCancelled() ? "Export cancelled." : damagedAiff });
+
+    auto reader = createReader (format, source);
+    if (reader == nullptr)
+        return OpenResult::tryNext();
+    if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
+        return OpenResult::failed ({ reader->getFormatName(), std::move (error) });
+    return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
+}
+
+OpenResult openGeneral (juce::AudioFormat& format, TrackSource& source)
+{
+    auto reader = createReader (format, source);
+    if (reader == nullptr)
+        return OpenResult::tryNext();
+    return OpenResult::opened (trimToRealAudio (reorderSurroundChannels (format, std::move (reader)), source.gapless));
+}
+
+#if JUCE_USE_MP3AUDIOFORMAT
+OpenResult openMp3 (juce::AudioFormat& format, TrackSource& source, Mp3ReadWindow* window)
+{
+    auto& stream = source.stream;
+    Mp3Scan scan;
+    if (const auto start = findMp3Start (*stream))
+    {
+        if (start->lowRate)
+        {
+            if (auto reader = openLowRateMp3Reader (format, *stream, start->offset, source.version, source.cancelled))
+                return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
+            return OpenResult::tryNext(); // Leave Windows Media available when the native decoder fails to open.
+        }
+        scan = cachedMp3Scan (*stream, start->offset, source.version, source.cancelled);
+        if (source.isCancelled())
+            return OpenResult::failed();
+
+        // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
+        // from what preview and export decode, so read it through the frame index instead.
+        if (window == nullptr && scan.index != nullptr)
+        {
+            std::unique_ptr<juce::InputStream> input (std::move (stream));
+            if (auto reader = openRandomAccessMp3Reader (input, scan.index))
+                return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
+            stream.reset (static_cast<SourceFileAccess*> (input.release()));
+        }
+    }
+    if (source.isCancelled() || ! stream->setPosition (0))
+        return OpenResult::failed();
+
+    auto& verifiedStream = *stream; // Stays valid once the reader owns it.
+    auto reader = scan.frames ? openMp3Packets (format, stream, scan.frames->bytes) : createReader (format, source);
+    if (reader == nullptr)
+        return OpenResult::tryNext();
+
+    if (scan.frames && reader->sampleRate == scan.frames->sampleRate)
+        reader->lengthInSamples = scan.frames->samples;
+    if (window != nullptr)
+    {
+        const auto playable = realAudioRange (*reader, source.gapless);
+        window->trackFrames = playable.getLength();
+        const auto wanted = requestedSpans (*window);
+        if (! wanted.empty())
+        {
+            // The spans already count from the first real sample, so the result must not be trimmed again.
+            auto cuts = decodeMp3Spans (format, *reader, verifiedStream, source.version, wanted, playable.getStart(),
+                                        scan, *window, source.cancelled);
+            return cuts != nullptr ? OpenResult::opened (std::move (cuts))
+                                   : OpenResult::failed ({ reader->getFormatName(), undecodableMp3 });
+        }
+    }
+    return OpenResult::opened (trimToRealAudio (std::move (reader), source.gapless));
+}
+#endif
+
+OpenResult openWithFormat (juce::AudioFormat& format, TrackSource& source, [[maybe_unused]] Mp3ReadWindow* mp3Window)
+{
+   #if JUCE_USE_MP3AUDIOFORMAT
+    if (dynamic_cast<juce::MP3AudioFormat*> (&format) != nullptr)
+        return openMp3 (format, source, mp3Window);
+   #endif
+   #if JUCE_USE_WINDOWS_MEDIA_FORMAT
+    // Windows Media is registered last, including as a fallback for MP3.
+    if (dynamic_cast<juce::WindowsMediaAudioFormat*> (&format) != nullptr)
+        return openWindowsMedia (format, source);
+   #endif
+    if (dynamic_cast<juce::AiffAudioFormat*> (&format) != nullptr)
+        return openAiff (format, source);
+    return openGeneral (format, source);
+}
+
+OpenResult openTrack (juce::AudioFormatManager& formats, TrackSource& source, Mp3ReadWindow* mp3Window)
+{
+    if (! source.stream->setPosition (0))
+        return OpenResult::failed();
+    if (hasAacCandidateExtension (source.file))
+        return openedOrFailed (openAacReader (source.file, std::move (source.stream), source.cancelled), source);
 
     // Keep JUCE's file-based decoder order, but decode from the verified file handle.
     for (auto* format : formats)
     {
-        if (! format->canHandleFile (file))
+        if (! format->canHandleFile (source.file))
             continue;
-        if (! stream->setPosition (0))
-            break;
-
-       #if JUCE_USE_MP3AUDIOFORMAT
-        const auto nativeMp3 = dynamic_cast<juce::MP3AudioFormat*> (format) != nullptr;
-        Mp3Scan scan;
-        if (nativeMp3)
-        {
-            if (const auto start = findMp3Start (*stream))
-            {
-                if (start->lowRate)
-                {
-                    if (auto reader = openLowRateMp3Reader (*format, *stream, start->offset, version, cancelled))
-                        return trimToRealAudio (std::move (reader), gapless);
-                    continue; // Leave Windows Media available when the native decoder fails to open.
-                }
-                scan = cachedMp3Scan (*stream, start->offset, version, cancelled);
-                if (cancelled != nullptr && cancelled->load())
-                    break;
-
-                // The waveform reads at arbitrary positions. JUCE's own seek can land a frame away
-                // from what preview and export decode, so read it through the frame index instead.
-                if (mp3Window == nullptr && scan.index != nullptr)
-                {
-                    std::unique_ptr<juce::InputStream> source (std::move (stream));
-                    if (auto reader = openRandomAccessMp3Reader (source, scan.index))
-                        return trimToRealAudio (std::move (reader), gapless);
-                    stream.reset (static_cast<SourceFileAccess*> (source.release()));
-                }
-            }
-            if ((cancelled != nullptr && cancelled->load()) || ! stream->setPosition (0))
-                break;
-        }
-       #endif
-
-       #if JUCE_USE_WINDOWS_MEDIA_FORMAT
-        // Windows Media is registered last, including as a fallback for MP3.
-        if (dynamic_cast<juce::WindowsMediaAudioFormat*> (format) != nullptr)
-            return trimToRealAudio (openWindowsMediaReader (*format, std::move (stream), version, cancelled), gapless);
-       #endif
-
-        // A truncated SSND can leave JUCE without a sound-data offset despite a valid COMM.
-        if (dynamic_cast<juce::AiffAudioFormat*> (format) != nullptr && ! countAiffSoundBytes (*stream, cancelled))
-        {
-            if (failure != nullptr)
-                *failure = { format->getFormatName(), cancelled != nullptr && cancelled->load() ? "Export cancelled." : damagedAiff };
-            return {};
-        }
-
-        [[maybe_unused]] auto* verifiedStream = stream.get();
-        std::unique_ptr<juce::AudioFormatReader> reader;
-       #if JUCE_USE_MP3AUDIOFORMAT
-        if (scan.frames)
-        {
-            reader = openMp3Packets (*format, stream, scan.frames->bytes);
-        }
-        else
-       #endif
-        {
-            reader.reset (format->createReaderFor (stream.get(), false));
-            if (reader != nullptr)
-                stream.release(); // Owned by the reader.
-        }
-
-        if (reader != nullptr)
-        {
-            if (auto error = aiffDecodingError (*reader); error.isNotEmpty())
-            {
-                if (failure != nullptr)
-                    *failure = { reader->getFormatName(), std::move (error) };
-                return {};
-            }
-
-            reader = reorderSurroundChannels (*format, std::move (reader));
-
-           #if JUCE_USE_MP3AUDIOFORMAT
-            if (scan.frames && reader->sampleRate == scan.frames->sampleRate)
-                reader->lengthInSamples = scan.frames->samples;
-            if (nativeMp3 && mp3Window != nullptr)
-            {
-                const auto playable = realAudioRange (*reader, gapless);
-                mp3Window->trackFrames = playable.getLength();
-                const auto wanted = requestedSpans (*mp3Window);
-                if (! wanted.empty())
-                    return decodeMp3Spans (*format, *reader, *verifiedStream, version, wanted, playable.getStart(),
-                                           scan, *mp3Window, cancelled, failure);
-            }
-           #endif
-
-            return trimToRealAudio (std::move (reader), gapless);
-        }
+        if (! source.stream->setPosition (0))
+            return OpenResult::failed();
+        auto result = openWithFormat (*format, source, mp3Window);
+        if (result.status != OpenResult::Status::tryNext)
+            return result;
     }
+    return OpenResult::failed();
+}
 
-    return {};
+} // namespace
+
+std::unique_ptr<juce::AudioFormatReader> openTrackReader (juce::AudioFormatManager& formats, const juce::File& file,
+                                                        std::unique_ptr<SourceFileAccess> stream, const SourceVersion& version,
+                                                        const std::atomic_bool* cancelled, AudioOpenError* failure,
+                                                        Mp3ReadWindow* mp3Window)
+{
+    auto gapless = readGaplessInfo (*stream, file);
+    TrackSource source { file, std::move (stream), version, std::move (gapless), cancelled };
+    auto result = openTrack (formats, source, mp3Window);
+    if (failure != nullptr && result.error.message.isNotEmpty())
+        *failure = std::move (result.error);
+    return std::move (result.reader);
 }
 
 std::unique_ptr<juce::AudioFormatReader> openAudioReader (juce::AudioFormatManager& formats, const juce::File& file,
