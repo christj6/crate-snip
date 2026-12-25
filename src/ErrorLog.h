@@ -7,8 +7,13 @@
 namespace cratesnip
 {
 
-/** Creates a logger that keeps recent errors in CrateSnip.log, beside the settings file. */
-std::unique_ptr<juce::Logger> createErrorLog (const juce::String& appVersion);
+/** CrateSnip.log, beside the settings file. */
+juce::File errorLogFile();
+
+/** Creates a logger for errors. Each window is its own process, so they take turns writing to the shared file.
+    Writing happens on a background thread, and deleting the logger waits for it to finish.
+*/
+std::unique_ptr<juce::Logger> createErrorLog (const juce::String& appVersion, const juce::File& = errorLogFile());
 
 /** Adds one line to the current logger, with what was being done and to which track. */
 void logError (const juce::String& action, const juce::File& track, const juce::String& message);

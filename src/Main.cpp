@@ -171,6 +171,7 @@ public:
     {
         mainWindow = nullptr;
         juce::Logger::setCurrentLogger (nullptr);
+        errorLog = nullptr;
     }
 
 private:

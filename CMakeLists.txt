@@ -112,6 +112,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             tests/AudioFormatProbe.cpp
             tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp
+            tests/ErrorLogTests.cpp
             tests/FoobarRemoteTests.cpp
             tests/GaplessTestSupport.h
             tests/GaplessTests.cpp

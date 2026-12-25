@@ -113,6 +113,8 @@ void testOddArguments()
 int runRegionAudioTests();
 int runWaveformViewTests();
 int runPcmCacheTests();
+int runErrorLogTests();
+int runErrorLogWriter (const juce::String& path, const juce::String& writer);
 int runGaplessTests();
 int runEditorComponentTests();
 int runFoobarRemoteTests();
@@ -131,6 +133,9 @@ int wmain (int argc, wchar_t* argv[])
     const auto command = argc > 1 ? juce::String (argv[1]) : juce::String();
     if (command == "--foobar-test-endpoint")
         return argc == 4 ? runFoobarTestEndpoint (argv[2], static_cast<std::uint64_t> (juce::String (argv[3]).getLargeIntValue())) : 1;
+
+    if (command == "--write-error-log")
+        return argc == 4 ? runErrorLogWriter (argv[2], argv[3]) : 1;
 
     if (command == "--probe-mp3-preview-accuracy")
     {
@@ -203,6 +208,7 @@ int wmain (int argc, wchar_t* argv[])
     failures += runRegionAudioTests();
     failures += runWaveformViewTests();
     failures += runPcmCacheTests();
+    failures += runErrorLogTests();
     failures += runGaplessTests();
     failures += runEditorComponentTests();
     failures += runFoobarRemoteTests();
