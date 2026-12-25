@@ -1,4 +1,5 @@
 #include "RegionAudioTestHelpers.h"
+#include "AudioFormats.h"
 #include "RegionAudio.h"
 #include "RegionExport.h"
 #include "RegionPreview.h"
@@ -77,6 +78,31 @@ void testChannelLimits (const juce::File& source, cratesnip::FrameRange region, 
     {
         check (false, "open channel validation fixtures");
     }
+}
+
+void testFormatRules (const juce::File& source, const Check& check)
+{
+    const auto named = [&] (const char* extension) { return source.withFileExtension (extension); };
+
+    check (cratesnip::hasMp3Extension (named (".MP3")) && ! cratesnip::hasMp3Extension (named (".mp2"))
+           && ! cratesnip::hasMp3Extension (named ("")),
+           "only .mp3 files, in any case, use the MP3 path");
+
+    for (const auto* extension : { ".m4a", ".MP4" })
+        check (cratesnip::hasMp4Extension (named (extension)) && cratesnip::hasAacCandidateExtension (named (extension)),
+               "an MP4 container goes to the AAC decoder and can record padding");
+    for (const auto* extension : { ".aac", ".ADTS" })
+        check (! cratesnip::hasMp4Extension (named (extension)) && cratesnip::hasAacCandidateExtension (named (extension)),
+               "raw AAC goes to the AAC decoder without MP4 padding records");
+    for (const auto* extension : { ".mp3", ".wav", ".flac", "" })
+        check (! cratesnip::hasMp4Extension (named (extension)) && ! cratesnip::hasAacCandidateExtension (named (extension)),
+               "other files don't go to the AAC decoder");
+
+    if (const auto wav = openWav (source))
+        check (cratesnip::isWavReader (*wav) && ! cratesnip::isAiffReader (*wav) && ! cratesnip::isFlacReader (*wav),
+               "a WAV reader is recognized by its decoder");
+    else
+        check (false, "open the format rules fixture");
 }
 
 void testOpenErrors (const juce::File& source, const Check& check)
@@ -237,6 +263,7 @@ int runRegionAudioTests()
 
     const cratesnip::FrameRange region { 2, 7 };
     testChannelLimits (source.getFile(), region, check);
+    testFormatRules (source.getFile(), check);
     testOpenErrors (source.getFile(), check);
     region_tests::testRegionPreview (source.getFile(), fixture, region, check);
     testRegionFilenames (check);

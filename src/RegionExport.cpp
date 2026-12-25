@@ -1,5 +1,6 @@
 #include "RegionExport.h"
 #include "AiffAudio.h"
+#include "AudioFormats.h"
 #include "FlacExport.h"
 #include "Mp3Track.h"
 #include "RegionAudio.h"
@@ -66,7 +67,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
     juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
     juce::InputStream* flacInput = nullptr;
    #if JUCE_USE_FLAC
-    if (reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
+    if (isFlacReader (*reader))
         flacInput = reader->input;
     if (flacInput != nullptr && section.numChannels >= 3 && section.numChannels <= 8)
     {
@@ -177,7 +178,7 @@ std::vector<ExportResult> exportRegions (const juce::File& source, SourceVersion
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
-    if (source.hasFileExtension ("mp3"))
+    if (hasMp3Extension (source))
         return exportMp3Batch (formats, source, expectedVersion, regions, folder, cancelled);
 
     std::vector<ExportResult> results;
