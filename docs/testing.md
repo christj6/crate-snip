@@ -105,7 +105,7 @@ Use a 44.1 kHz stereo MP3 with at least 93,512 playable frames. A four-second fi
 .\build\CrateSnipTests_artefacts\Release\CrateSnipTests.exe --benchmark-mp3-loops 'C:\Music\fixture.mp3' 3
 ```
 
-The probe starts at frame 93,000 and uses 512-frame transport blocks. `SetupMs` includes preparing and attaching the preview. `AttachMs` is just the attachment portion. Three iterations check 49,152 rendered samples. The probe also checks cancellation and whether rapid edits apply the latest bounds.
+The probe starts at frame 93,000 and uses 512-frame transport blocks. `SetupMs` includes preparing, buffering and attaching the preview. `AttachMs` is just the attachment portion. Three iterations check 49,152 rendered samples. The probe also checks cancellation and whether rapid edits apply the latest bounds.
 
 ### Historical measurements
 
@@ -149,7 +149,7 @@ When reporting a failure, include the commit, build configuration, reproduction 
 | foobar2000 menu, track metadata and player controls | [Launcher](../launcher/Launcher.cpp), [launch arguments](../src/LaunchRequest.cpp), [playback commands](../src/FoobarRemote.cpp) |
 | Region selection, boundaries and names | [Waveform](../src/WaveformView.cpp), [region list](../src/RegionPanel.cpp), [filename cleanup](../src/Region.cpp) |
 | Opening tracks and aligning decoded frames | [Format rules](../src/AudioFormats.h), [reader selection](../src/RegionAudio.cpp), [MP3 tracks and cuts](../src/Mp3Track.cpp), [gapless timing](../src/Gapless.cpp), [PCM cache](../src/PcmCache.cpp), [its temporary file](../src/DecodedAudio.cpp) |
-| Playback and looping | [Preview controls](../src/PreviewPlayer.cpp), [region audio source](../src/RegionPreview.cpp), [MP3 worker](../src/Mp3PreviewLoader.cpp) |
+| Playback and looping | [Preview controls](../src/PreviewPlayer.cpp), [region audio source](../src/RegionPreview.cpp), [background loader](../src/PreviewLoader.cpp) |
 | Folder selection, retries and file output | [Export controller](../src/ExportController.cpp), [WAV writing](../src/RegionExport.cpp), [temporary files and final names](../src/TemporaryExport.cpp) |
 
 ## Source-size rules

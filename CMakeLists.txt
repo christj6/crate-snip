@@ -42,14 +42,14 @@ set(CRATE_SNIP_SOURCES
     src/LaunchRequest.h
     src/Mp3Frames.cpp
     src/Mp3Frames.h
-    src/Mp3PreviewLoader.cpp
-    src/Mp3PreviewLoader.h
     src/Mp3Reader.cpp
     src/Mp3Reader.h
     src/Mp3Track.cpp
     src/Mp3Track.h
     src/PcmCache.cpp
     src/PcmCache.h
+    src/PreviewLoader.cpp
+    src/PreviewLoader.h
     src/PreviewPlayer.cpp
     src/PreviewPlayer.h
     src/Region.cpp
@@ -121,6 +121,7 @@ if(CRATE_SNIP_BUILD_TESTS)
             tests/Mp3FrameTests.cpp
             tests/Mp3PreviewProbe.cpp
             tests/PcmCacheTests.cpp
+            tests/PreviewLoaderTests.cpp
             tests/RegionAudioTestHelpers.h
             tests/RegionAudioTests.cpp
             tests/RegionExportTests.cpp

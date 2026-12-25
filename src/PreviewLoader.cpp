@@ -1,36 +1,46 @@
-#include "Mp3PreviewLoader.h"
+#include "PreviewLoader.h"
 
 #include <utility>
 
 namespace cratesnip
 {
 
-Mp3PreviewLoader::Mp3PreviewLoader (Completion callback) : onReady (std::move (callback))
+void DeleteOnWorker::operator() (BufferedPreview* preview) const
+{
+    worker->addJob ([owned = std::shared_ptr<BufferedPreview> (preview)]() mutable { owned.reset(); });
+}
+
+PreviewLoader::PreviewLoader (juce::TimeSliceThread& readAheadThread, Completion callback)
+    : readAhead (readAheadThread), onReady (std::move (callback))
 {
 }
 
-Mp3PreviewLoader::~Mp3PreviewLoader()
+PreviewLoader::~PreviewLoader()
 {
     cancel();
     worker.removeAllJobs (true, -1);
     cancelPendingUpdate();
+
+    // Deleting an undelivered preview adds a job.
+    completed.reset();
+    worker.removeAllJobs (true, -1);
 }
 
-void Mp3PreviewLoader::request (const juce::File& file, const SourceVersion& version, FrameRange frames, bool looping)
+void PreviewLoader::request (const juce::File& file, const std::optional<SourceVersion>& version, FrameRange frames, bool looping)
 {
     desired = Request { file, version, frames, looping };
     if (running == nullptr)
         startJob();
 }
 
-void Mp3PreviewLoader::cancel()
+void PreviewLoader::cancel()
 {
     desired.reset();
     if (running != nullptr)
         running->cancelled.store (true);
 }
 
-void Mp3PreviewLoader::startJob()
+void PreviewLoader::startJob()
 {
     running = std::make_shared<Job> (*desired);
     worker.addJob ([this, job = running, saved = cache]
@@ -38,8 +48,14 @@ void Mp3PreviewLoader::startJob()
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
         const auto& target = job->request;
-        auto result = openVerifiedPreview (formats, target.file, target.version, target.frames, target.looping,
+        auto opened = openVerifiedPreview (formats, target.file, target.version, target.frames, target.looping,
                                            &job->cancelled, saved);
+        ReadyPreview result { {}, std::move (opened.error), std::move (opened.loopCache) };
+        if (opened.source != nullptr)
+        {
+            result.preview = { new BufferedPreview (std::move (opened.source), readAhead), DeleteOnWorker { &worker } };
+            result.preview->waitUntilReady (&job->cancelled);
+        }
         {
             const std::lock_guard lock (completedMutex);
             completed = std::move (result);
@@ -48,7 +64,7 @@ void Mp3PreviewLoader::startJob()
     });
 }
 
-void Mp3PreviewLoader::handleAsyncUpdate()
+void PreviewLoader::handleAsyncUpdate()
 {
     auto result = [&]
     {
@@ -69,7 +85,7 @@ void Mp3PreviewLoader::handleAsyncUpdate()
     }
 
     desired.reset();
-    onReady (job->request.frames, job->request.looping, std::move (*result));
+    onReady (job->request.frames, std::move (*result));
 }
 
 } // namespace cratesnip

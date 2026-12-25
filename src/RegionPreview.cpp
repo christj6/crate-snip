@@ -4,8 +4,6 @@
 #include "RegionAudio.h"
 #include "StereoDownmix.h"
 
-#include <juce_audio_devices/juce_audio_devices.h>
-
 #include <array>
 #include <limits>
 
@@ -104,26 +102,129 @@ VerifiedPreview previewFromLoopCache (std::shared_ptr<const PreviewPcmWindow> ca
 
 } // namespace
 
-BufferedPreview::BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource> source, juce::TimeSliceThread& readAhead)
-    : BufferingAudioSource (source.get(), readAhead, true, 32768),
+BufferedPreview::BufferedPreview (std::unique_ptr<juce::AudioFormatReaderSource> input, juce::TimeSliceThread& thread)
+    : source (std::move (input)), readAhead (thread),
       readerRate (source->getAudioFormatReader()->sampleRate),
-      memoryLoop (dynamic_cast<LoopPcmReader*> (source->getAudioFormatReader()) != nullptr ? source.get() : nullptr)
+      isMemoryLoop (dynamic_cast<LoopPcmReader*> (source->getAudioFormatReader()) != nullptr)
 {
-    source.release(); // The buffering source owns the reader source.
+    if (! isMemoryLoop)
+        readAhead.addTimeSliceClient (this);
+}
+
+BufferedPreview::~BufferedPreview()
+{
+    readAhead.removeTimeSliceClient (this);
+}
+
+bool BufferedPreview::waitUntilReady (const std::atomic_bool* cancelled)
+{
+    const auto framesNeeded = juce::jmin (static_cast<juce::int64> (readerRate / 4), static_cast<juce::int64> (capacity / 2));
+    while (cancelled == nullptr || ! cancelled->load())
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            if (isMemoryLoop || bufferedEnd - position >= framesNeeded)
+                return true;
+        }
+        chunkAdded.wait (20);
+    }
+    return false;
 }
 
 void BufferedPreview::attachTo (juce::AudioTransportSource& transport)
 {
     // The PCM loop can fill a playback block without disk I/O or buffering.
     juce::PositionableAudioSource* input = this;
-    if (memoryLoop != nullptr)
-        input = memoryLoop;
+    if (isMemoryLoop)
+        input = source.get();
     transport.setSource (input, 0, nullptr, readerRate);
+}
+
+void BufferedPreview::readChunk (juce::int64 start)
+{
+    // juce::AudioFormatReaderSource ignores failed reads, which can leave old or partly decoded audio behind.
+    auto& reader = *source->getAudioFormatReader();
+    chunk.clear();
+    for (int offset = 0; offset < chunkFrames;)
+    {
+        const auto frame = isLooping() ? (start + offset) % reader.lengthInSamples : start + offset;
+        const auto frames = static_cast<int> (juce::jmin (static_cast<juce::int64> (chunkFrames - offset), reader.lengthInSamples - frame));
+        if (frames <= 0)
+            return; // Past the end of a one-shot preview.
+        if (! reader.read (&chunk, offset, frames, frame, true, true))
+            chunk.clear (offset, frames);
+        offset += frames;
+    }
+}
+
+int BufferedPreview::useTimeSlice()
+{
+    constexpr int msUntilNextCheck = 20;
+    juce::int64 start;
+    {
+        const juce::ScopedLock sl (lock);
+        if (bufferedEnd - position > capacity - chunkFrames)
+            return msUntilNextCheck;
+        start = bufferedEnd;
+    }
+
+    readChunk (start);
+
+    {
+        const juce::ScopedLock sl (lock);
+        if (bufferedEnd != start)
+            return 0; // The position moved during the read.
+
+        const auto offset = static_cast<int> (start % capacity);
+        const auto beforeWrap = juce::jmin (chunkFrames, capacity - offset);
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+        {
+            buffer.copyFrom (channel, offset, chunk, channel, 0, beforeWrap);
+            buffer.copyFrom (channel, 0, chunk, channel, beforeWrap, chunkFrames - beforeWrap);
+        }
+        bufferedEnd += chunkFrames;
+    }
+    chunkAdded.signal();
+    return 0;
+}
+
+void BufferedPreview::getNextAudioBlock (const juce::AudioSourceChannelInfo& info)
+{
+    info.clearActiveBufferRegion();
+
+    // If the file can't keep up, play silence and resume from the same frame.
+    const juce::ScopedLock sl (lock);
+    const auto frames = static_cast<int> (juce::jmin (static_cast<juce::int64> (info.numSamples), bufferedEnd - position));
+    const auto offset = static_cast<int> (position % capacity);
+    const auto beforeWrap = juce::jmin (frames, capacity - offset);
+    for (int channel = 0; channel < juce::jmin (buffer.getNumChannels(), info.buffer->getNumChannels()); ++channel)
+    {
+        info.buffer->copyFrom (channel, info.startSample, buffer, channel, offset, beforeWrap);
+        info.buffer->copyFrom (channel, info.startSample + beforeWrap, buffer, channel, 0, frames - beforeWrap);
+    }
+    position += frames;
+}
+
+void BufferedPreview::setNextReadPosition (juce::int64 newPosition)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (newPosition < position || newPosition > bufferedEnd)
+            bufferedEnd = newPosition;
+        position = newPosition;
+    }
+    readAhead.moveToFrontOfQueue (this);
+}
+
+juce::int64 BufferedPreview::getNextReadPosition() const
+{
+    const juce::ScopedLock sl (lock);
+    return isLooping() ? position % source->getTotalLength() : position;
 }
 
 juce::int64 BufferedPreview::getTotalLength() const
 {
-    const auto length = BufferingAudioSource::getTotalLength();
+    const auto length = source->getTotalLength();
     if (isLooping())
         return length;
 

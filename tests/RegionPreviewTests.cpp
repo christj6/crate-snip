@@ -70,6 +70,7 @@ void testOneShotPreviewTail (const Check& check)
         cratesnip::BufferedPreview preview (std::move (input), readAhead);
         juce::AudioTransportSource transport;
         transport.prepareToPlay (blockSize, outputRate);
+        preview.waitUntilReady();
         preview.attachTo (transport);
         transport.start();
 

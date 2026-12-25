@@ -113,6 +113,7 @@ void testOddArguments()
 int runRegionAudioTests();
 int runWaveformViewTests();
 int runPcmCacheTests();
+int runPreviewLoaderTests();
 int runErrorLogTests();
 int runErrorLogWriter (const juce::String& path, const juce::String& writer);
 int runGaplessTests();
@@ -208,6 +209,7 @@ int wmain (int argc, wchar_t* argv[])
     failures += runRegionAudioTests();
     failures += runWaveformViewTests();
     failures += runPcmCacheTests();
+    failures += runPreviewLoaderTests();
     failures += runErrorLogTests();
     failures += runGaplessTests();
     failures += runEditorComponentTests();

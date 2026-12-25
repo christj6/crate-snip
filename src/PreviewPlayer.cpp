@@ -5,15 +5,14 @@
 namespace cratesnip
 {
 
-PreviewPlayer::PreviewPlayer (juce::AudioFormatManager& formatManager, juce::File sourceFile)
-    : formats (formatManager), source (std::move (sourceFile))
+PreviewPlayer::PreviewPlayer (juce::File sourceFile) : source (std::move (sourceFile))
 {
 }
 
 PreviewPlayer::~PreviewPlayer()
 {
     stopTimer();
-    mp3Preview.cancel();
+    loader.cancel();
     deviceManager.removeAudioCallback (&player);
     player.setSource (nullptr);
     transport.setSource (nullptr);
@@ -35,7 +34,7 @@ void PreviewPlayer::toggle (std::optional<FrameRange> selection)
 void PreviewPlayer::setLooping (bool shouldLoop)
 {
     looping = shouldLoop;
-    if (transport.isPlaying() || mp3Preview.isPending())
+    if (transport.isPlaying() || loader.isPending())
         start();
 }
 
@@ -47,29 +46,39 @@ void PreviewPlayer::regionResized (FrameRange range)
     requestedRange = range;
     if (! looping)
         stop();
-    else if (mp3Preview.isPending())
+    // The timer follows the new bounds during playback. Replacing the pending request on every mouse
+    // move could keep the loop from updating until the drag ends.
+    else if (loader.isPending() && previewSource == nullptr)
         start();
 }
 
 void PreviewPlayer::start()
 {
-    if (sourceVersion && source.hasFileExtension ("mp3"))
+    if (! readAhead.isThreadRunning() && ! readAhead.startThread())
     {
-        // The loader delivers only the latest request and drops cancelled results.
-        mp3Preview.request (source, *sourceVersion, requestedRange, looping);
-        onStateChanged();
+        stop();
+        onError ("Could not start the preview reader.");
         return;
     }
 
-    apply (requestedRange, openVerifiedPreview (formats, source, sourceVersion, requestedRange, looping));
+    // The loader delivers only the latest request and drops cancelled results.
+    loader.request (source, sourceVersion, requestedRange, looping);
+    onStateChanged();
 }
 
-void PreviewPlayer::apply (FrameRange bounds, VerifiedPreview prepared)
+void PreviewPlayer::apply (FrameRange bounds, ReadyPreview ready)
 {
-    if (prepared.source == nullptr)
+    if (ready.preview == nullptr)
     {
+        // The region changed while this was being opened, so the error may no longer apply.
+        if (bounds != requestedRange)
+        {
+            start();
+            return;
+        }
+
         stop();
-        onError (prepared.error);
+        onError (ready.error);
         return;
     }
 
@@ -89,21 +98,13 @@ void PreviewPlayer::apply (FrameRange bounds, VerifiedPreview prepared)
         deviceManager.addAudioCallback (&player);
     }
 
-    if (! readAhead.isThreadRunning() && ! readAhead.startThread())
-    {
-        stop();
-        onError ("Could not start the preview reader.");
-        return;
-    }
-
     const auto resumeFrame = previewSource != nullptr ? currentFrame() : bounds.getStart();
     // Wait for the audio thread to fade out the playing source first. setSource() alone leaves the
     // transport rendering one more block from the new source while setPosition() moves it below.
     transport.stop();
-    auto buffered = std::make_unique<BufferedPreview> (std::move (prepared.source), readAhead);
-    const auto readerRate = buffered->getSampleRate();
-    buffered->attachTo (transport);
-    previewSource = std::move (buffered);
+    const auto readerRate = ready.preview->getSampleRate();
+    ready.preview->attachTo (transport);
+    previewSource = std::move (ready.preview);
     previewRange = bounds;
 
     const auto startFrame = bounds.contains (resumeFrame) ? resumeFrame : bounds.getStart();
@@ -119,7 +120,7 @@ void PreviewPlayer::apply (FrameRange bounds, VerifiedPreview prepared)
 
 void PreviewPlayer::stop()
 {
-    mp3Preview.cancel();
+    loader.cancel();
     stopTimer();
     if (previewSource != nullptr)
     {
@@ -138,7 +139,7 @@ void PreviewPlayer::stop()
 
 void PreviewPlayer::timerCallback()
 {
-    if (mp3Preview.isPending())
+    if (loader.isPending())
     {
         if (previewSource != nullptr && transport.isPlaying())
             onFrameChanged (currentFrame());
