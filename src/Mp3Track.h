@@ -5,8 +5,6 @@
 namespace cratesnip
 {
 
-inline constexpr auto undecodableMp3 = "Could not decode the selected MP3 audio.";
-
 #if JUCE_USE_MP3AUDIOFORMAT
 /** Opens the whole track, for the waveform. */
 OpenResult openWholeMp3 (juce::AudioFormat&, TrackSource&);

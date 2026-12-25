@@ -1,7 +1,6 @@
 #include "RegionPreview.h"
 #include "AudioFormats.h"
 #include "FlacExport.h"
-#include "Mp3Track.h"
 #include "RegionAudio.h"
 #include "StereoDownmix.h"
 
@@ -162,7 +161,7 @@ VerifiedPreview openVerifiedPreview (juce::AudioFormatManager& formats, const ju
     if (failure.message.isNotEmpty())
         return { {}, std::move (failure.message) };
     if (decoded.failedToDecode (region))
-        return { {}, undecodableMp3 };
+        return { {}, std::move (decoded.missingAudioError) };
 
     const auto cached = decoded.cachedFrames.empty() ? FrameRange() : decoded.cachedFrames.front();
     const auto cachedStart = cached.getStart();
