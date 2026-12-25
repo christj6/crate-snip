@@ -89,6 +89,29 @@ int runErrorLogTests()
         check (written(), "an entry is kept until the log file is free");
     }
 
+    // An entry is also kept if the file opens but the write fails, as on a full disk. Locking the end makes it fail.
+    {
+        const auto log = cratesnip::createErrorLog ("test", file);
+        const auto handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check (handle != INVALID_HANDLE_VALUE
+                   && LockFile (handle, static_cast<DWORD> (file.getSize()), 0, 1024 * 1024, 0) != 0,
+               "block writes to the end of the log");
+
+        juce::Logger::setCurrentLogger (log.get());
+        cratesnip::logError ("Open", juce::File(), "blocked");
+        juce::Logger::setCurrentLogger (nullptr);
+        juce::Thread::sleep (700); // Long enough for a write to fail.
+        check (! file.loadFileAsString().contains ("blocked"), "the write is blocked");
+        if (handle != INVALID_HANDLE_VALUE)
+            CloseHandle (handle);
+
+        const auto written = [&] { return file.loadFileAsString().trimEnd().endsWith ("blocked"); };
+        for (int i = 0; i < 100 && ! written(); ++i)
+            juce::Thread::sleep (50);
+        check (written(), "an entry is kept until the write succeeds");
+    }
+
     // A log past its limit keeps the newest entries.
     check (file.replaceWithText (juce::String::repeatedString ("old entry\r\n", 30000)), "write an oversized log");
     {

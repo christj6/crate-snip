@@ -81,8 +81,19 @@ private:
         if (canTrim && file.getSize() > maxBytes)
             juce::FileLogger::trimFileSize (file, trimmedBytes);
         file.getParentDirectory().createDirectory();
-        if (! file.appendText (lines, false, false, nullptr))
+
+        // With a buffer smaller than any line, writeText() writes at once and reports a failure, such as a full disk.
+        juce::FileOutputStream out (file, 16);
+        if (out.failedToOpen())
             return false;
+        const auto end = out.getPosition();
+        if (! out.writeText (lines, false, false, nullptr))
+        {
+            // Remove a partial write, so that trying again doesn't leave broken lines.
+            out.setPosition (end);
+            out.truncate();
+            return false;
+        }
 
         const std::lock_guard lock (mutex);
         pending = pending.substring (lines.length()); // Keep lines that arrived during the write.
