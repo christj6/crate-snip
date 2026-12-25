@@ -6,7 +6,23 @@
 #include <windows.h>
 
 #include <array>
+#include <functional>
 #include <iostream>
+
+namespace
+{
+// Checks the message for a full drive without filling one.
+void testCacheErrors (const std::function<void (bool, const char*)>& check)
+{
+    const auto folder = cratesnip::pcmCacheFolder().getFullPathName();
+    const auto full = cratesnip::pcmCacheError (ERROR_DISK_FULL);
+    check (full.contains ("enough free space") && full.contains (folder), "a full temporary drive is reported with its folder");
+
+    const auto denied = cratesnip::pcmCacheError (ERROR_ACCESS_DENIED);
+    check (! denied.contains ("free space") && denied.contains (folder) && denied.contains ("Windows error 5"),
+           "other temporary file errors include the Windows error");
+}
+} // namespace
 
 int runPcmCacheTests()
 {
@@ -19,6 +35,8 @@ int runPcmCacheTests()
             std::cout << "FAIL: " << description << "\n";
         }
     };
+
+    testCacheErrors (check);
 
     const auto folder = juce::File::createTempFile ("CrateSnipSweep");
     if (! folder.createDirectory())

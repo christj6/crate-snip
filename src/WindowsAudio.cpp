@@ -21,6 +21,9 @@ namespace cratesnip
 {
 namespace
 {
+constexpr auto mediaFoundationUnavailable = "Windows could not start Media Foundation, which CrateSnip uses to decode AAC.\n"
+                                            "On Windows N, install the Media Feature Pack.";
+
 using Microsoft::WRL::ComPtr;
 
 // Load Media Foundation only for AAC so the other formats still work when it is absent.
@@ -196,13 +199,13 @@ std::optional<PcmFormat> getPcmFormat (IMFSourceReader& reader, DWORD stream)
     return format;
 }
 
-std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_ptr<SourceFileAccess> stream,
-                                           const SourceVersion& version, const std::atomic_bool* cancelled)
+DecodeResult decode (const juce::File& file, std::unique_ptr<SourceFileAccess> stream,
+                     const SourceVersion& version, const std::atomic_bool* cancelled)
 {
     static const MediaFoundation api;
     const MediaSession session (api);
     if (! session.isReady())
-        return {};
+        return { {}, mediaFoundationUnavailable };
 
     const auto input = Microsoft::WRL::Make<SourceStream> (std::move (stream));
     ComPtr<IMFByteStream> bytes;
@@ -240,8 +243,10 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
 
     auto pcm = std::make_shared<DecodedAudio>();
     const auto format = getPcmFormat (*reader.Get(), audio);
-    if (! pcm->isOpen() || ! format)
+    if (! format)
         return {};
+    if (! pcm->isOpen())
+        return { {}, pcm->getWriteError() };
     pcm->format = *format;
     for (;;)
     {
@@ -275,7 +280,7 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
             const auto written = bytesUsed % frameBytes == 0 && (bytesUsed == 0 || pcm->append (data, bytesUsed));
             buffer->Unlock();
             if (! written)
-                return {};
+                return { {}, pcm->getWriteError() };
 
             pcm->frames += bytesUsed / frameBytes;
         }
@@ -284,14 +289,15 @@ std::shared_ptr<const DecodedAudio> decode (const juce::File& file, std::unique_
             break;
     }
 
-    return pcm->frames > 0 && input->version() == version ? pcm : nullptr;
+    if (pcm->frames <= 0 || input->version() != version)
+        return {};
+    return { std::move (pcm), {} };
 }
 
 } // namespace
 
-std::unique_ptr<juce::AudioFormatReader> openAacReader (const juce::File& file,
-                                                      std::unique_ptr<SourceFileAccess> stream,
-                                                      const std::atomic_bool* cancelled)
+CachedReader openAacReader (const juce::File& file, std::unique_ptr<SourceFileAccess> stream,
+                            const std::atomic_bool* cancelled)
 {
     const auto version = stream->version();
     if (! version || (cancelled != nullptr && cancelled->load()))

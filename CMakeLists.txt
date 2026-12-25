@@ -23,8 +23,12 @@ set(CRATE_SNIP_SOURCES
     src/AiffAudio.h
     src/AudioFormats.cpp
     src/AudioFormats.h
+    src/DecodedAudio.cpp
+    src/DecodedAudio.h
     src/EditorComponent.cpp
     src/EditorComponent.h
+    src/ErrorLog.cpp
+    src/ErrorLog.h
     src/ExportController.cpp
     src/ExportController.h
     src/FlacExport.cpp
@@ -104,9 +108,11 @@ if(CRATE_SNIP_BUILD_TESTS)
     target_sources(CrateSnipTests
         PRIVATE
             ${CRATE_SNIP_SOURCES}
+            tests/AudioErrorTests.cpp
             tests/AudioFormatProbe.cpp
             tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp
+            tests/ErrorLogTests.cpp
             tests/FoobarRemoteTests.cpp
             tests/GaplessTestSupport.h
             tests/GaplessTests.cpp

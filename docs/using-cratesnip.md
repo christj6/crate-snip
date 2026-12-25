@@ -75,6 +75,8 @@ In the close prompt, **Keep editing**, **Enter** or **Esc** returns to the windo
 
 ## Troubleshooting
 
+CrateSnip keeps recent open, preview and export errors in `%APPDATA%\CrateSnip\CrateSnip.log`. The log stays on your computer and includes file paths, so remove private ones before sharing it.
+
 | Symptom | What to try |
 | --- | --- |
 | **Cut samples…** is missing or the editor fails to launch | Check for **CrateSnip launcher** under **Preferences → Components** in 64-bit foobar2000 v2. [Install the package](../README.md#install-in-foobar2000) and restart. The launcher looks for `CrateSnip.exe` beside `foo_cratesnip.dll`. |
@@ -83,5 +85,6 @@ In the close prompt, **Keep editing**, **Enter** or **Esc** returns to the windo
 | A file plays in foobar2000 but will not open here | Check the [codec and extension](audio-formats.md#tested-inputs). CrateSnip has its own readers. Try a PCM WAV or FLAC copy if needed. |
 | Another program is using the source file | Finish the tag edit or close the program holding the file. Retry if the file itself has not changed. |
 | The source changed or is unavailable | Restore access to the file. If it changed, note your names and times before reopening the track. Check the boundaries against the new audio. |
+| There isn’t enough free space for temporary audio, or it can’t be written | Free space on the drive in the message, or restore access to that folder. This is the Windows temporary folder, so choosing another export folder doesn’t help. [Check how much space decoding needs](audio-formats.md#temporary-files-and-space). |
 | The export path is too long or writing fails | Shorten the filename or folder path. Check write permissions and free space. A short local destination can help isolate a network problem. |
 | The editor still looks old after a build | [Compare the installed app, Release build and component package](building.md#check-which-copy-you-have). Reinstalling an older package can put back its older EXE. |

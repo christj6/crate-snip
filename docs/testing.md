@@ -140,7 +140,7 @@ Automated probes render audio without testing the physical output device or the 
 4. Change the export folder in one window. Confirm that a new window picks up the change and the other open window keeps its original destination.
 5. Close a window containing regions. Check that **Keep editing** preserves them and that discarding them leaves exported WAVs intact.
 
-When reporting a failure, include the commit, build configuration, reproduction steps, expected and actual results, relevant error text and source properties. For playback problems, include the output device and mode. Remove private paths from shared logs.
+When reporting a failure, include the commit, build configuration, reproduction steps, expected and actual results, relevant error text or [log](using-cratesnip.md#troubleshooting) lines, and source properties. For playback problems, include the output device and mode. Remove private paths from shared logs.
 
 ## Where to make changes
 
@@ -148,7 +148,7 @@ When reporting a failure, include the commit, build configuration, reproduction 
 | --- | --- |
 | foobar2000 menu, track metadata and player controls | [Launcher](../launcher/Launcher.cpp), [launch arguments](../src/LaunchRequest.cpp), [playback commands](../src/FoobarRemote.cpp) |
 | Region selection, boundaries and names | [Waveform](../src/WaveformView.cpp), [region list](../src/RegionPanel.cpp), [filename cleanup](../src/Region.cpp) |
-| Opening tracks and aligning decoded frames | [Format rules](../src/AudioFormats.h), [reader selection](../src/RegionAudio.cpp), [MP3 tracks and cuts](../src/Mp3Track.cpp), [gapless timing](../src/Gapless.cpp), [PCM cache](../src/PcmCache.cpp) |
+| Opening tracks and aligning decoded frames | [Format rules](../src/AudioFormats.h), [reader selection](../src/RegionAudio.cpp), [MP3 tracks and cuts](../src/Mp3Track.cpp), [gapless timing](../src/Gapless.cpp), [PCM cache](../src/PcmCache.cpp), [its temporary file](../src/DecodedAudio.cpp) |
 | Playback and looping | [Preview controls](../src/PreviewPlayer.cpp), [region audio source](../src/RegionPreview.cpp), [background loader](../src/PreviewLoader.cpp) |
 | Folder selection, retries and file output | [Export controller](../src/ExportController.cpp), [WAV writing](../src/RegionExport.cpp), [temporary files and final names](../src/TemporaryExport.cpp) |
 

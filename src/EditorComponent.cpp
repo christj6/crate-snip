@@ -1,4 +1,5 @@
 #include "EditorComponent.h"
+#include "ErrorLog.h"
 #include "RegionAudio.h"
 
 #include <cmath>
@@ -105,7 +106,11 @@ void EditorComponent::connectPlayer()
 {
     player.onFrameChanged = [this] (std::optional<juce::int64> frame) { waveform.setPreviewFrame (frame); };
     player.onStateChanged = [this] { updateControls(); };
-    player.onError = [this] (const juce::String& message) { setStatus (message); };
+    player.onError = [this] (const juce::String& message)
+    {
+        logError ("Preview", request.file, message);
+        setStatus (message);
+    };
 }
 
 void EditorComponent::connectExports()
@@ -233,6 +238,8 @@ void EditorComponent::finishLoading (StartupData data)
 
     if (data.reader == nullptr)
     {
+        if (request.file != juce::File())
+            logError ("Open", request.file, data.error);
         waveform.setOpenError (std::move (data.error));
         updateControls();
         return;

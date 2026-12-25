@@ -1,4 +1,5 @@
 #include "ExportController.h"
+#include "ErrorLog.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 
@@ -283,7 +284,11 @@ void ExportController::exportFinished (const ExportBatch& batch, const std::vect
         if (results[i].error.isEmpty())
             ++saved;
         else
-            errors.add (regionFilename (cuts[i]) + " - " + results[i].error);
+        {
+            const auto filename = regionFilename (cuts[i]);
+            logError ("Export " + batch.folder.getChildFile (filename).getFullPathName().quoted(), source, results[i].error);
+            errors.add (filename + " - " + results[i].error);
+        }
     }
 
     const auto summary = "Exported " + juce::String (saved) + " of " + juce::String (cuts.size()) + " WAV files.";

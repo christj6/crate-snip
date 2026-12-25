@@ -34,6 +34,7 @@ struct TrackAudio
     std::unique_ptr<juce::AudioFormatReader> reader;
     std::vector<FrameRange> cachedFrames {};
     juce::int64 trackFrames = 0; // The whole track's length, set along with cachedFrames.
+    juce::String missingAudioError {}; // Why a cut within the track may be missing from cachedFrames.
 
     std::optional<FrameRange> rangeInReader (FrameRange range) const
     {
@@ -50,7 +51,7 @@ struct TrackAudio
         return {};
     }
 
-    /** True for a cut within the track that damage kept out of the cache. */
+    /** True for a cut within the track that's missing from the cache. missingAudioError says why. */
     bool failedToDecode (FrameRange range) const
     {
         return ! cachedFrames.empty() && ! range.isEmpty() && FrameRange (0, trackFrames).contains (range)
