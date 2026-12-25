@@ -251,6 +251,7 @@ int runRegionAudioTests()
 
     region_tests::testExportPaths (source.getFile(), region, folder, check);
     region_tests::testDamagedAudio (folder, check);
+    region_tests::testAudioErrors (folder, check);
 
     const auto version = cratesnip::SourceFileAccess (source.getFile()).version();
     check (version.has_value(), "capture the open track version");

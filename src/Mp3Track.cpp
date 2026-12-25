@@ -15,6 +15,8 @@ namespace cratesnip
 namespace
 {
 
+constexpr auto undecodableMp3 = "Could not decode the selected MP3 audio.";
+
 std::vector<FrameRange> joinTouchingSpans (std::span<const FrameRange> ordered)
 {
     std::vector<FrameRange> joined;
@@ -130,8 +132,11 @@ std::unique_ptr<juce::AudioFormatReader> openMp3Packets (juce::AudioFormat& form
 
 OpenResult openLowRateMp3 (juce::AudioFormat& format, TrackSource& source, juce::int64 firstFrameByteOffset)
 {
-    if (auto reader = openLowRateMp3Reader (format, *source.stream, firstFrameByteOffset, source.version, source.cancelled))
-        return OpenResult::opened ({ trimToRealAudio (std::move (reader), source.gapless) });
+    auto decoded = openLowRateMp3Reader (format, *source.stream, firstFrameByteOffset, source.version, source.cancelled);
+    if (decoded.reader != nullptr)
+        return OpenResult::opened ({ trimToRealAudio (std::move (decoded.reader), source.gapless) });
+    if (decoded.error.isNotEmpty())
+        return OpenResult::failed ({ format.getFormatName(), std::move (decoded.error) }); // Windows Media would hit it too.
     return OpenResult::tryNext(); // Leave Windows Media available when the native decoder fails to open.
 }
 
@@ -207,10 +212,11 @@ OpenResult openMp3Cuts (juce::AudioFormat& format, TrackSource& source, const Cu
         std::erase_if (raw, [&] (FrameRange span) { return span.getEnd() > *scan.truncatedAt; });
 
     auto pcm = cacheMp3Audio (format, *reader, stream, source.version, raw, scan.index.get(), source.cancelled);
+    auto error = pcm.error.isNotEmpty() ? std::move (pcm.error) : juce::String (undecodableMp3);
     if (pcm.reader == nullptr)
-        return OpenResult::failed ({ reader->getFormatName(), undecodableMp3 });
+        return OpenResult::failed ({ reader->getFormatName(), std::move (error) });
     return OpenResult::opened ({ std::move (pcm.reader), joinTouchingSpans (std::span (wanted).first (pcm.completeRanges)),
-                                 playable.getLength() });
+                                 playable.getLength(), std::move (error) });
 }
 
 } // namespace cratesnip

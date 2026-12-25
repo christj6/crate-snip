@@ -1,7 +1,6 @@
 #include "RegionExport.h"
 #include "AiffAudio.h"
 #include "FlacExport.h"
-#include "Mp3Track.h"
 #include "RegionAudio.h"
 #include "TemporaryExport.h"
 
@@ -23,8 +22,24 @@ namespace
 
 constexpr auto unreadableRegion = "Could not read the selected region.";
 
+// The writer returns false for a failed read or a failed write. This tells them apart.
+class ExportSection final : public juce::AudioSubsectionReader
+{
+public:
+    using juce::AudioSubsectionReader::AudioSubsectionReader;
+
+    bool readSamples (int* const* destination, int channels, int offset, juce::int64 start, int count) override
+    {
+        if (! AudioSubsectionReader::readSamples (destination, channels, offset, start, count))
+            readFailed = true;
+        return ! readFailed;
+    }
+
+    bool readFailed = false;
+};
+
 // Copies the region to the WAV. Returns an error if any of it can't be read or written.
-juce::String writeRegion (juce::AudioSubsectionReader& section, [[maybe_unused]] juce::InputStream* flacInput,
+juce::String writeRegion (ExportSection& section, [[maybe_unused]] juce::InputStream* flacInput,
                           [[maybe_unused]] FrameRange region, juce::AudioFormatWriter& writer,
                           const std::atomic_bool* cancelled)
 {
@@ -42,7 +57,7 @@ juce::String writeRegion (juce::AudioSubsectionReader& section, [[maybe_unused]]
 
         const auto frames = juce::jmin (blockSize, section.lengthInSamples - offset);
         if (! writer.writeFromAudioReader (section, offset, frames))
-            return "Could not finish writing the WAV.";
+            return section.readFailed ? unreadableRegion : "Could not finish writing the WAV.";
 
         offset += frames;
     }
@@ -63,7 +78,7 @@ ExportResult exportRegionFromReader (juce::AudioFormatReader* reader, FrameRange
         return { {}, error };
 
     auto layout = reader->getChannelLayout();
-    juce::AudioSubsectionReader section (reader, region.getStart(), region.getLength(), false);
+    ExportSection section (reader, region.getStart(), region.getLength(), false);
     juce::InputStream* flacInput = nullptr;
    #if JUCE_USE_FLAC
     if (reader->getFormatName() == juce::FlacAudioFormat().getFormatName())
@@ -144,7 +159,7 @@ std::vector<ExportResult> exportMp3Batch (juce::AudioFormatManager& formats, con
         const auto frames = batch.rangeInReader (region.frames);
         if (! frames)
         {
-            results.push_back ({ {}, batch.failedToDecode (region.frames) ? undecodableMp3 : unreadableRegion });
+            results.push_back ({ {}, batch.failedToDecode (region.frames) ? batch.missingAudioError : juce::String (unreadableRegion) });
             continue;
         }
 

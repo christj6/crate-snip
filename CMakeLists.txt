@@ -21,6 +21,8 @@ juce_add_gui_app(CrateSnip
 set(CRATE_SNIP_SOURCES
     src/AiffAudio.cpp
     src/AiffAudio.h
+    src/DecodedAudio.cpp
+    src/DecodedAudio.h
     src/EditorComponent.cpp
     src/EditorComponent.h
     src/ExportController.cpp
@@ -102,6 +104,7 @@ if(CRATE_SNIP_BUILD_TESTS)
     target_sources(CrateSnipTests
         PRIVATE
             ${CRATE_SNIP_SOURCES}
+            tests/AudioErrorTests.cpp
             tests/AudioFormatProbe.cpp
             tests/DamagedAudioTests.cpp
             tests/EditorComponentTests.cpp

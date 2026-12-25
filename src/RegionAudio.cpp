@@ -38,15 +38,18 @@ namespace
 {
 
 // For decoders with nothing to fall back on.
-OpenResult openedOrFailed (std::unique_ptr<juce::AudioFormatReader> reader, const TrackSource& source)
+OpenResult openedOrFailed (CachedReader decoded, const juce::String& decoder, const TrackSource& source)
 {
-    return reader != nullptr ? OpenResult::opened ({ trimToRealAudio (std::move (reader), source.gapless) }) : OpenResult::failed();
+    if (decoded.reader == nullptr)
+        return OpenResult::failed ({ decoder, std::move (decoded.error) });
+    return OpenResult::opened ({ trimToRealAudio (std::move (decoded.reader), source.gapless) });
 }
 
 #if JUCE_USE_WINDOWS_MEDIA_FORMAT
 OpenResult openWindowsMedia (juce::AudioFormat& format, TrackSource& source)
 {
-    return openedOrFailed (openWindowsMediaReader (format, std::move (source.stream), source.version, source.cancelled), source);
+    return openedOrFailed (openWindowsMediaReader (format, std::move (source.stream), source.version, source.cancelled),
+                           format.getFormatName(), source);
 }
 #endif
 
@@ -94,7 +97,7 @@ OpenResult tryDecoders (juce::AudioFormatManager& formats, TrackSource& source, 
     if (! source.stream->setPosition (0))
         return OpenResult::failed();
     if (hasAacCandidateExtension (source.file))
-        return openedOrFailed (openAacReader (source.file, std::move (source.stream), source.cancelled), source);
+        return openedOrFailed (openAacReader (source.file, std::move (source.stream), source.cancelled), aacDecoderName, source);
 
     // Keep JUCE's file-based decoder order, but decode from the verified file handle.
     for (auto* format : formats)
@@ -117,6 +120,12 @@ TrackAudio openVerifiedTrack (juce::AudioFormatManager& formats, const juce::Fil
     auto gapless = readGaplessInfo (*stream, file);
     TrackSource source { file, std::move (stream), version, std::move (gapless), cancelled };
     auto result = tryDecoders (formats, source, cuts);
+
+    // Decoders can't tell a damaged file from one that changed or went offline while they were reading it.
+    if (result.status == OpenResult::Status::failed && ! source.isCancelled())
+        if (const SourceFileAccess current (file, SourceFileAccess::Sharing::allowWriters); current.version() != version)
+            result.error = { {}, sourceAccessError (current) };
+
     if (failure != nullptr && result.error.message.isNotEmpty())
         *failure = std::move (result.error);
     return std::move (result.audio);

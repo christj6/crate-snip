@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DecodedAudio.h"
 #include "Region.h"
 #include "SourceFile.h"
 
@@ -15,19 +16,16 @@
 namespace cratesnip
 {
 
-/** Where temporary decoded PCM is kept while a window is open. */
-juce::File pcmCacheFolder();
-
-/** Deletes leftover PCM caches with CrateSnip's generated filename format after a power loss or
-    system crash. Windows protects caches that another window has open. Returns how many were deleted.
-*/
-int deleteLeftoverPcmCaches (const juce::File& folder = pcmCacheFolder());
+/** A reader over cached PCM. Without one, the error is empty unless the cause is known. */
+struct CachedReader
+{
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    juce::String error;
+};
 
 // Cache a continuous decode because random seeks in the Windows Media reader can shift sample positions.
-std::unique_ptr<juce::AudioFormatReader> openWindowsMediaReader (juce::AudioFormat&,
-                                                               std::unique_ptr<SourceFileAccess>,
-                                                               const SourceVersion&,
-                                                               const std::atomic_bool* cancelled);
+CachedReader openWindowsMediaReader (juce::AudioFormat&, std::unique_ptr<SourceFileAccess>, const SourceVersion&,
+                                     const std::atomic_bool* cancelled);
 
 struct Mp3FrameIndex;
 
@@ -35,6 +33,7 @@ struct CachedMp3Audio
 {
     std::unique_ptr<juce::AudioFormatReader> reader;
     size_t completeRanges = 0; // How many of the wanted ranges the reader holds, counted from the first.
+    juce::String error;        // Why the rest are missing, if the cause is known.
 };
 
 // Pack ordered, disjoint raw sample ranges into one PCM stream, using the compressed index when available.
@@ -45,49 +44,23 @@ CachedMp3Audio cacheMp3Audio (juce::AudioFormat& format, juce::AudioFormatReader
                               const std::atomic_bool* cancelled);
 
 // Decode indexed low-rate MP3 frames without JUCE's 1152-sample seek assumption.
-std::unique_ptr<juce::AudioFormatReader> openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&,
-                                                             juce::int64 firstFrameByteOffset, const SourceVersion&,
-                                                             const std::atomic_bool* cancelled);
+CachedReader openLowRateMp3Reader (juce::AudioFormat&, SourceFileAccess&, juce::int64 firstFrameByteOffset,
+                                   const SourceVersion&, const std::atomic_bool* cancelled);
 
-struct PcmFormat
+/** A finished decode. Without audio, the error is empty unless the cause is known. */
+struct DecodeResult
 {
-    juce::uint32 rate = 0;
-    juce::uint32 channels = 0;
-    juce::uint32 channelMask = 0;
-
-    bool operator== (const PcmFormat&) const = default;
-};
-
-// A decoder appends interleaved float samples, then hands the completed cache to readers.
-class DecodedAudio
-{
-public:
-    DecodedAudio();
-    ~DecodedAudio();
-
-    DecodedAudio (const DecodedAudio&) = delete;
-    DecodedAudio& operator= (const DecodedAudio&) = delete;
-
-    bool isOpen() const;
-    bool append (const void* data, juce::uint32 bytes);
-    bool read (juce::int64 byteOffset, void* data, juce::uint32 bytes) const;
-
-    PcmFormat format;
-    juce::int64 frames = 0;
-
-private:
-    void* handle = nullptr;
-    mutable std::mutex mutex;
+    std::shared_ptr<const DecodedAudio> audio;
+    juce::String error;
 };
 
 // Reuse a decode of the same source version while at least one reader holds it.
 class DecodeCache
 {
 public:
-    using Decode = std::function<std::shared_ptr<const DecodedAudio>()>;
+    using Decode = std::function<DecodeResult()>;
 
-    std::unique_ptr<juce::AudioFormatReader> open (const SourceVersion&, const juce::String& decoderName,
-                                                  const Decode&);
+    CachedReader open (const SourceVersion&, const juce::String& decoderName, const Decode&);
 
 private:
     std::mutex mutex;

@@ -146,7 +146,7 @@ When reporting a failure, include the commit, build configuration, reproduction 
 | --- | --- |
 | foobar2000 menu, track metadata and player controls | [Launcher](../launcher/Launcher.cpp), [launch arguments](../src/LaunchRequest.cpp), [playback commands](../src/FoobarRemote.cpp) |
 | Region selection, boundaries and names | [Waveform](../src/WaveformView.cpp), [region list](../src/RegionPanel.cpp), [filename cleanup](../src/Region.cpp) |
-| Opening tracks and aligning decoded frames | [Reader selection](../src/RegionAudio.cpp), [MP3 tracks and cuts](../src/Mp3Track.cpp), [gapless timing](../src/Gapless.cpp), [PCM cache](../src/PcmCache.cpp) |
+| Opening tracks and aligning decoded frames | [Reader selection](../src/RegionAudio.cpp), [MP3 tracks and cuts](../src/Mp3Track.cpp), [gapless timing](../src/Gapless.cpp), [PCM cache](../src/PcmCache.cpp), [its temporary file](../src/DecodedAudio.cpp) |
 | Playback and looping | [Preview controls](../src/PreviewPlayer.cpp), [region audio source](../src/RegionPreview.cpp), [MP3 worker](../src/Mp3PreviewLoader.cpp) |
 | Folder selection, retries and file output | [Export controller](../src/ExportController.cpp), [WAV writing](../src/RegionExport.cpp), [temporary files and final names](../src/TemporaryExport.cpp) |
 

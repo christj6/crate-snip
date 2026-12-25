@@ -29,6 +29,7 @@ inline bool near (float actual, float expected)
 void testRegionPreview (const juce::File& source, const juce::AudioBuffer<float>& fixture,
                         cratesnip::FrameRange region, const Check& check);
 void testDamagedAudio (const juce::File& folder, const Check& check);
+void testAudioErrors (const juce::File& folder, const Check& check);
 void testExportPaths (const juce::File& source, cratesnip::FrameRange region,
                       const juce::File& folder, const Check& check);
 void testBatchExport (const juce::File& source, const cratesnip::SourceVersion& version,

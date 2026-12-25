@@ -7,8 +7,8 @@
 ## If a file will not open
 
 1. Check the codec **and** the extension. The tested `.m4a` files opened with AAC-LC and failed with Apple Lossless. For Ogg, the tested combinations were Vorbis in `.ogg` and Opus in `.opus`.
-2. Read the error in the waveform area. **CrateSnip has no decoder for** the extension means no reader handles that file type. **Could not decode this** file, or **Could not open a usable audio stream**, means a reader handles the extension but could not read this file. A missing extension also prevents decoder selection.
-3. For AAC on Windows N, check the [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n). AAC decoding uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation). Windows Media support also depends on the readers available on the machine.
+2. Read the error in the waveform area. **CrateSnip has no decoder for** the extension means no reader handles that file type. **Could not decode this** file, or **Could not open a usable audio stream**, means a reader handles the extension but could not read this file. A missing extension also prevents decoder selection. If the error mentions **temporary audio**, the file may be fine. Check the free space and permissions of the folder it names.
+3. For AAC on Windows N, or if the error says **Windows could not start Media Foundation**, check the [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-for-windows-n). AAC decoding uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation). Windows Media support also depends on the readers available on the machine.
 4. If the file is intact, use a decoder that can read it to **convert a copy** to PCM WAV or FLAC. Renaming the extension leaves the encoded audio unchanged. Keep the original file.
 
 ## Preview and export
