@@ -1,5 +1,6 @@
 #include "RegionAudio.h"
 #include "AiffAudio.h"
+#include "AudioFormats.h"
 #include "Mp3Track.h"
 #include "PcmCache.h"
 #include "SurroundChannels.h"
@@ -30,7 +31,7 @@ std::unique_ptr<juce::AudioFormatReader> makeRegionReader (std::unique_ptr<juce:
 bool hasGuessedWavLayout (const juce::AudioFormatReader& reader)
 {
     return (reader.numChannels == 7 || reader.numChannels == 8)
-           && reader.getFormatName() == juce::WavAudioFormat().getFormatName()
+           && isWavReader (reader)
            && reader.metadataValues.getValue ("ChannelMask", {}).isEmpty();
 }
 

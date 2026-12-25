@@ -1,4 +1,5 @@
 #include "Gapless.h"
+#include "AudioFormats.h"
 #include "Mp3Frames.h"
 
 #include <array>
@@ -308,9 +309,9 @@ private:
 
 std::optional<GaplessInfo> readGaplessInfo (juce::InputStream& stream, const juce::File& file)
 {
-    if (file.hasFileExtension ("mp3"))
+    if (hasMp3Extension (file))
         return readLameTag (stream);
-    if (file.hasFileExtension ("m4a;mp4"))
+    if (hasMp4Extension (file))
         return readMp4Gapless (stream);
     return {};
 }
