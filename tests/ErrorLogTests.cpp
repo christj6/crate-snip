@@ -112,15 +112,39 @@ int runErrorLogTests()
         check (written(), "an entry is kept until the write succeeds");
     }
 
-    // A log past its limit keeps the newest entries.
-    check (file.replaceWithText (juce::String::repeatedString ("old entry\r\n", 30000)), "write an oversized log");
+    // If rotation can't read the whole tail, it must leave the original log intact.
+    const auto history = juce::String::repeatedString ("old entry\r\n", 30000) + "recent entry\r\n";
+    check (file.replaceWithText (history), "write an oversized log");
+    {
+        const auto handle = CreateFileW (file.getFullPathName().toWideCharPointer(), GENERIC_READ,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check (handle != INVALID_HANDLE_VALUE
+                   && LockFile (handle, static_cast<DWORD> (file.getSize() - 32768), 0, 1, 0) != 0,
+               "block a read inside the part of the log to keep");
+        {
+            const auto log = cratesnip::createErrorLog ("test", file);
+            juce::Logger::setCurrentLogger (log.get());
+            cratesnip::logError ("Open", juce::File(), "during rotation");
+            juce::Logger::setCurrentLogger (nullptr);
+        }
+        if (handle != INVALID_HANDLE_VALUE)
+            CloseHandle (handle);
+        const auto saved = file.loadFileAsString();
+        check (saved.startsWith (history) && saved.trimEnd().endsWith ("during rotation"),
+               "a failed trim preserves the existing log and the new entry");
+    }
+
+    // A later write can trim the log once the whole tail is readable.
     {
         const auto log = cratesnip::createErrorLog ("test", file);
         juce::Logger::setCurrentLogger (log.get());
         cratesnip::logError ("Open", juce::File(), "newest");
         juce::Logger::setCurrentLogger (nullptr);
     }
-    check (file.getSize() < 140 * 1024 && file.loadFileAsString().trimEnd().endsWith ("newest"),
+    const auto trimmed = file.loadFileAsString();
+    check (file.getSize() < 140 * 1024 && trimmed.contains ("recent entry")
+               && trimmed.contains ("during rotation") && trimmed.trimEnd().endsWith ("newest"),
            "an oversized log is trimmed and keeps the newest entry");
     return failures;
 }
