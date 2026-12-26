@@ -11,7 +11,8 @@ namespace cratesnip
 juce::File errorLogFile();
 
 /** Creates a logger for errors. Each window is its own process, so they take turns writing to the shared file.
-    Writing happens on a background thread, and deleting the logger waits for it to finish.
+    The background thread retries failed writes. Closing allows about five seconds for pending
+    entries, which can still be lost if the log stays unavailable.
 */
 std::unique_ptr<juce::Logger> createErrorLog (const juce::String& appVersion, const juce::File& = errorLogFile());
 

@@ -1,13 +1,49 @@
 #include "ErrorLog.h"
 
 #include <mutex>
-#include <utility>
+#include <string>
 
 namespace cratesnip
 {
 
 namespace
 {
+
+// Keep whole UTF-8 lines. A short read or a full disk must never replace the log with a partial copy.
+void trimLog (const juce::File& file)
+{
+    constexpr int keepBytes = 128 * 1024;
+    const auto size = file.getSize();
+    if (size <= 2 * keepBytes)
+        return;
+
+    // Include the preceding byte in case the retained part already starts on a line boundary.
+    std::string tail (keepBytes + 1, '\0');
+    {
+        juce::FileInputStream input (file);
+        if (! input.openedOk() || ! input.setPosition (size - keepBytes - 1)
+            || input.read (tail.data(), keepBytes + 1) != keepBytes + 1)
+            return;
+    }
+    const auto newline = tail.find ('\n');
+    if (newline == std::string::npos || newline + 1 == tail.size())
+        return;
+
+    const auto count = tail.size() - newline - 1;
+    juce::TemporaryFile trimmed (file);
+    {
+        juce::FileOutputStream output (trimmed.getFile());
+        if (! output.openedOk() || ! output.write (tail.data() + newline + 1, count))
+            return;
+        output.flush();
+        if (output.getStatus().failed())
+            return;
+    }
+
+    // A buffered write can be short even when the stream reports no OS error.
+    if (trimmed.getFile().getSize() == static_cast<juce::int64> (count))
+        trimmed.getFile().replaceFileIn (file);
+}
 
 class ErrorLog final : public juce::Logger,
                        private juce::Thread
@@ -21,8 +57,16 @@ public:
 
     ~ErrorLog() override
     {
+        // Even on exit, an unlocked append could be overwritten by another window trimming the log.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
         stopThread (-1);
-        writePending();
+        for (;;)
+        {
+            const auto remaining = static_cast<int> (deadline - juce::Time::getMillisecondCounterHiRes());
+            if (remaining <= 0 || writeInTurn (juce::jmin (remaining, retryMs)))
+                break;
+            juce::Thread::sleep (50);
+        }
     }
 
 private:
@@ -38,35 +82,65 @@ private:
 
     void run() override
     {
+        auto written = true;
         while (! threadShouldExit())
         {
-            wait (-1);
-            writePending();
+            // Another window or program can hold the file for a while. Keep the lines until it lets go.
+            wait (written ? -1 : retryMs);
+            if (! threadShouldExit())
+                written = writeInTurn (retryMs);
         }
     }
 
-    void writePending()
+    // These return false, with the lines still pending, if the file can't be written yet.
+    bool writeInTurn (int timeoutMs)
+    {
+        if (! hasPending())
+            return true;
+        if (! fileLock.enter (timeoutMs))
+            return false;
+        const auto written = writePending();
+        if (written)
+            trimLog (file);
+        fileLock.exit();
+        return written;
+    }
+
+    bool writePending()
     {
         const auto lines = [this]
         {
             const std::lock_guard lock (mutex);
-            return std::exchange (pending, {});
+            return pending;
         }();
-        if (lines.isEmpty())
-            return;
 
-        // Don't let another window that has stopped responding keep this one from closing.
-        constexpr int lockTimeoutMs = 5000;
-        const auto locked = fileLock.enter (lockTimeoutMs);
-        constexpr juce::int64 maxBytes = 256 * 1024, trimmedBytes = 128 * 1024;
-        if (locked && file.getSize() > maxBytes)
-            juce::FileLogger::trimFileSize (file, trimmedBytes);
         file.getParentDirectory().createDirectory();
-        file.appendText (lines, false, false, nullptr);
-        if (locked)
-            fileLock.exit();
+
+        // With a buffer smaller than any line, writeText() writes at once and reports a failure, such as a full disk.
+        juce::FileOutputStream out (file, 16);
+        if (out.failedToOpen())
+            return false;
+        const auto end = out.getPosition();
+        if (! out.writeText (lines, false, false, nullptr))
+        {
+            // Remove a partial write, so that trying again doesn't leave broken lines.
+            out.setPosition (end);
+            out.truncate();
+            return false;
+        }
+
+        const std::lock_guard lock (mutex);
+        pending = pending.substring (lines.length()); // Keep lines that arrived during the write.
+        return true;
     }
 
+    bool hasPending()
+    {
+        const std::lock_guard lock (mutex);
+        return pending.isNotEmpty();
+    }
+
+    static constexpr int retryMs = 500;
     const juce::String version;
     const juce::File file;
     juce::InterProcessLock fileLock { "CrateSnip.ErrorLog" };
